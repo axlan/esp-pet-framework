@@ -84,13 +84,14 @@ class Broker:
 
     def cmd(self, device: str, name: str, args: dict | None = None, timeout: float = 8) -> dict:
         request = uuid.uuid4().hex[:8]
-        self.subscribe(f"pet/{device}/resp")
+        answers = f"pet/{device}/resp"
+        self.subscribe(answers)
         self.publish(f"pet/{device}/cmd/{name}", json.dumps({**(args or {}), "_id": request}))
         deadline = time.monotonic() + timeout
         while (left := deadline - time.monotonic()) > 0:
             try:
-                _, payload = self.messages.get(timeout=left)
-                reply = json.loads(payload)
+                topic, payload = self.messages.get(timeout=left)
+                reply = json.loads(payload) if topic == answers else {}  # collect() subscribes to more
             except (queue.Empty, ValueError):
                 continue
             if reply.get("_id") != request:

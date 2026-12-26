@@ -18,7 +18,7 @@
 
 static const char *TAG = "pet_serial";
 
-#define MAX_LINE 2048
+#define MAX_LINE 1024
 #define POLL_MS 50  // the drivers buffer a whole line meanwhile
 
 typedef struct {

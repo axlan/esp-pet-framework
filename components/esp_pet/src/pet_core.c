@@ -377,7 +377,6 @@ esp_err_t pet_start(const pet_config_t *config)
     err = pet_http_start();
     s.http_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server: %s", esp_err_to_name(err));
-    if (s.http_ok && !s.safe_mode && s.cfg.on_http) s.cfg.on_http(pet_http_server());
     err = pet_net_start();
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi: %s", esp_err_to_name(err));
 #if CONFIG_PET_SERIAL

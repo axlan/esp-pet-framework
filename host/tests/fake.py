@@ -66,7 +66,10 @@ class FakeDevice:
             import time
 
             time.sleep(self.delay_cmd)
-            return 200, {"ok": True, "result": body}
+            try:
+                return 200, {"ok": True, "result": {"value": int(body["value"])}}  # converts text, as a device does
+            except ValueError:
+                return 400, {"ok": False, "error": "value: expected int"}
         return 404, {"ok": False, "error": "unknown command"}
 
     def advertise(self) -> Zeroconf:

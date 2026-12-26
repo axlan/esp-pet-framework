@@ -100,7 +100,7 @@ static const char *normalize(const pet_setting_t *d, const char *text, char out[
 
 static esp_err_t add(const pet_setting_t *d, bool app)
 {
-    if (!d || !d->key || strlen(d->key) > 15 || !d->def) return ESP_ERR_INVALID_ARG;
+    if (!d || !d->key || d->key[0] == '_' || strlen(d->key) > 15 || !d->def) return ESP_ERR_INVALID_ARG;
     if (find(d->key) >= 0) return ESP_ERR_INVALID_STATE;
     if (s_count >= (int)(sizeof(s_items) / sizeof(s_items[0]))) return ESP_ERR_NO_MEM;
     s_items[s_count].def = d;
@@ -274,6 +274,7 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
     esp_err_t res = ESP_OK;
     const cJSON *v;
     cJSON_ArrayForEach(v, patch) {
+        if (v->string[0] == '_') continue;  // belongs to the request, e.g. _id
         int i = find(v->string);
         const char *why = i < 0 ? "unknown setting" : NULL;
         if (!why && !cJSON_IsNull(v)) {

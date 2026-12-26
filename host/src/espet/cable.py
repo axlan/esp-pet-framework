@@ -13,7 +13,7 @@ from .device import Device
 from .errors import EspetError, NoAnswer, NotFound, Rejected
 
 MARK = b"@pet "
-MAX_LINE = 2047
+MAX_LINE = 1023
 
 
 def is_port(name: str) -> bool:
@@ -70,9 +70,9 @@ class SerialDevice(Device):
 
     def _call(self, name: str, args: dict, timeout: float) -> dict:
         id = next(self._ids)
-        line = f"{name} {json.dumps({**args, '_id': id})}".encode()
+        line = f"{name} {json.dumps({**args, '_id': id}, ensure_ascii=False)}".encode()
         if len(line) > MAX_LINE:
-            raise EspetError("too long for the serial connection")
+            raise EspetError("too long for the serial connection. Send fewer settings at a time.")
         try:
             # The first line end finishes whatever was left on the device's line.
             self.serial.write(b"\n" + line + b"\n")

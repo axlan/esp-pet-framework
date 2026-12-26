@@ -95,8 +95,7 @@ Three rules keep a device recoverable:
 3. **Register a health check** in `app_start` for each important task. Without
    one, a task that is stuck but not crashing goes unnoticed.
 
-Add your own HTTP routes in the `on_http` callback of the config, or later through
-`pet_http_server()`. `/` leads to the settings page unless you take it.
+Add your own HTTP routes to `pet_http_server()` in `app_start`. `/` leads to the settings page unless you take it.
 
 ## What happens when things go wrong
 

@@ -52,7 +52,8 @@ def test_info_config_and_cmd(monkeypatch, capsys, dev):
 def test_failures_have_exit_codes(monkeypatch, capsys, dev):
     code, _, err = run(monkeypatch, capsys, "config", "set", dev.host, "bad=1")
     assert code == 1 and "unknown setting" in err
-    assert run(monkeypatch, capsys, "cmd", dev.host, "echo", "value=x")[0] == 1
+    code, _, err = run(monkeypatch, capsys, "cmd", dev.host, "echo", "value=x")
+    assert code == 1 and "expected int" in err
     assert run(monkeypatch, capsys, "config", "get", dev.host, "mqtt_pass")[0] == 1
     code, out, _ = run(monkeypatch, capsys, "--json", "info", "127.0.0.1:1")
     assert code == 3 and json.loads(out)["ok"] is False
@@ -81,10 +82,11 @@ def test_mqtt_arguments_are_sent_as_text(monkeypatch):
         def __init__(self, cfg): ...
         __enter__ = lambda self: self
         __exit__ = lambda self, *_: None
+        collect = lambda self, seconds: {"p-000001": {"info": {"project": "p"}, "online": True}}
         cmd = lambda self, *a: sent.append(a) or {}
 
     monkeypatch.setattr(cli, "Broker", FakeBroker)
-    monkeypatch.setattr(discover, "over_mqtt", lambda cfg: [Found("p-000001")])
+    monkeypatch.setattr(discover, "Broker", lambda cfg: pytest.fail("connected twice"))
     cli.run_command("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"}, "mqtt")
     assert sent == [("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"})]
 
@@ -181,6 +183,7 @@ def test_setup(monkeypatch, capsys, dev):
     assert joined == [(dev.id, "ap")] and sent == [("wifi-add", {"ssid": "net", "password": "pw"})]
     assert dev.config["framework"]["mqtt_host"] == "broker" and dev.config["framework"]["name"] == "Desk"
     assert dev.config["app"]["level"] == "3"
+    assert sum(m == "PATCH" for m, *_ in dev.requests) == 1
 
     monkeypatch.setattr(softap, "scan", lambda: ["p-000001", "p-000002"])
     code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "net")

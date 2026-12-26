@@ -241,12 +241,8 @@ HANDLER(cmd_config_get)
 
 HANDLER(cmd_config_set)
 {
-    cJSON *patch = cJSON_Duplicate(args, true);
-    if (!patch) return ESP_ERR_NO_MEM;
-    cJSON_DeleteItemFromObjectCaseSensitive(patch, "_id");  // belongs to the request
     char err[96];
-    esp_err_t res = pet_config_patch(patch, err, sizeof(err));
-    cJSON_Delete(patch);
+    esp_err_t res = pet_config_patch(args, err, sizeof(err));
     if (res != ESP_OK) cJSON_AddStringToObject(result, "error", err);
     else pet_config_values(result);
     return res;

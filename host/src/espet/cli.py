@@ -63,15 +63,6 @@ def parse_pairs(pairs: list[str]) -> dict[str, str]:
     return out
 
 
-def typed(kind: str, name: str, text: str) -> Any:
-    try:
-        if kind == "bool":
-            return {"true": True, "1": True, "on": True, "false": False, "0": False, "off": False}[text.lower()]
-        return {"int": int, "float": float, "string": str}[kind](text)
-    except (KeyError, ValueError):
-        raise EspetError(f"{name}: '{text}' is not a {kind}") from None
-
-
 def connect(name: str) -> Device:
     if is_port(name):
         return SerialDevice(name)
@@ -82,12 +73,7 @@ def run_command(name: str, command: str, args: dict[str, str], via: str = "auto"
     """HTTP first, then MQTT for a device this PC cannot reach directly."""
     if via != "mqtt":
         try:
-            dev = connect(name)
-            types = {}
-            if args and not is_port(name):  # over a cable, the device converts them
-                known = {c["name"]: c for c in dev.schema()["commands"]}
-                types = {a["name"]: a["type"] for a in known.get(command, {"args": []})["args"]}
-            return dev.cmd(command, {k: typed(types.get(k, "string"), k, v) for k, v in args.items()})
+            return connect(name).cmd(command, args)  # the device converts text to what it needs
         except NoAnswer:
             raise  # it may have run already, so do not send it a second time
         except NotFound:
@@ -96,8 +82,7 @@ def run_command(name: str, command: str, args: dict[str, str], via: str = "auto"
             note("Not reachable over HTTP, trying MQTT.")
     cfg = settings.load()
     with Broker(cfg.mqtt) as b:
-        device = discover.pick(discover.over_mqtt(cfg), name)
-        # There is no schema to ask here. The device converts text to what it needs.
+        device = discover.pick(discover.on_broker(b), name)
         return b.cmd(device.id, command, args)
 
 

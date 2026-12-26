@@ -115,8 +115,12 @@ static void app_task(void *arg)
     }
 }
 
+static esp_err_t get_hello(httpd_req_t *req) { return httpd_resp_sendstr(req, "hello"); }
+
 static void app_start(void)
 {
+    static const httpd_uri_t route = {.uri = "/hello", .method = HTTP_GET, .handler = get_hello};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(pet_http_server(), &route));
     const char *version = esp_app_get_description()->version;
     if (strstr(version, "panic") || pet_get_bool("crash_at_start")) abort();
     if (strstr(version, "hang")) s_stop = true;
@@ -129,14 +133,6 @@ static void app_start(void)
     }
     pet_health_t h = pet_health_register("app", 3000);
     xTaskCreate(app_task, "app", 3072, (void *)(intptr_t)h, 5, NULL);
-}
-
-static esp_err_t get_hello(httpd_req_t *req) { return httpd_resp_sendstr(req, "hello"); }
-
-static void on_http(void *server)
-{
-    static const httpd_uri_t route = {.uri = "/hello", .method = HTTP_GET, .handler = get_hello};
-    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
 }
 
 void app_main(void)
@@ -152,6 +148,5 @@ void app_main(void)
     pet_register_command(&HANG);
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;
-    cfg.on_http = on_http;
     ESP_ERROR_CHECK(pet_start(&cfg));
 }

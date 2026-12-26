@@ -69,11 +69,14 @@ def access_points() -> list[Found]:
     return [Found(s, project=s[:-7], state="setup", setup_ap=True) for s in softap.scan()]
 
 
-def over_mqtt(cfg: Settings, seconds: float = 1.5) -> list[Found]:
+def over_mqtt(cfg: Settings) -> list[Found]:
     if not cfg.mqtt.host:
         return []
     with Broker(cfg.mqtt) as b:
-        seen = b.collect(seconds)
+        return on_broker(b)
+
+
+def on_broker(b: Broker, seconds: float = 1.5) -> list[Found]:
     return [
         Found(
             id,
@@ -82,7 +85,7 @@ def over_mqtt(cfg: Settings, seconds: float = 1.5) -> list[Found]:
             d["info"].get("state", "") if d["online"] else "offline",
             mqtt=d["online"],
         )
-        for id, d in seen.items()
+        for id, d in b.collect(seconds).items()
     ]
 
 

@@ -235,6 +235,7 @@ def test_mqtt(board, mosquitto):
         assert b.collect(1.5)[id]["online"]
     with mosquitto.connect() as b:
         assert b.cmd(id, "echo", {"value": 9}) == {"value": 9}
+        assert id in b.collect(1) and b.cmd(id, "echo", {"value": 9}) == {"value": 9}  # as espet does
         with pytest.raises(Rejected):
             b.cmd(id, "missing")
 
@@ -322,6 +323,9 @@ def test_serial(board):
         text = "x" * 200
         for _ in range(20):
             assert d.set_config({"label": text})["app"]["label"] == text
+        # Keys with "_" belong to the request, so they can fill a line up to its limit.
+        text = "y" * 200
+        assert d.set_config({"label": text, "_pad": "x" * 750})["app"]["label"] == text
         d.serial.write(b"info " + b"x" * 5000 + b"\n\x00\xff\n{}\n  \r\n[[[[\necho {\"value\": 1\n")
         assert d.cmd("echo", {"value": 5}) == {"value": 5}
         d.serial.write(b"ecko\x08\x08ho {\"value\":6,\"_id\":\"me\"}\r\n")

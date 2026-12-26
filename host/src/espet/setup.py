@@ -22,15 +22,6 @@ class Result:
     mqtt: bool | None  # None: no broker configured
 
 
-def _finish(host: str, extra: dict, status: Status) -> Result:
-    with Device(host) as dev:
-        info = dev.wait(lambda i: True, 30)
-        if extra:
-            status("Sending settings")
-            dev.set_config(extra)
-        return Result(info["id"], host, _wait_mqtt(dev, extra, status))
-
-
 def _wait_mqtt(dev: Device, extra: dict, status: Status) -> bool | None:
     if not extra.get("mqtt_host"):
         return None
@@ -83,7 +74,10 @@ def over_ap(ssid: str, cfg: Settings, extra: dict, ap_password: str = "", status
         except NotFound:
             pass  # moved to the new network's channel before it could answer
     status(f"Waiting for {id} on the network")
-    return _finish(_find(id), values, status)
+    host = _find(id)
+    with Device(host) as dev:
+        dev.wait(lambda i: True, 30)
+        return Result(id, host, _wait_mqtt(dev, values, status))
 
 
 def _find(id: str, seconds: float = 60) -> str:

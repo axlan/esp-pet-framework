@@ -5,9 +5,8 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 #include "lwip/sockets.h"
+#include "lwip/udp.h"
 #include "pet_priv.h"
 #include "pet_setup.h"
 #include "policy/dns_answer.h"
@@ -15,8 +14,7 @@
 static const char *TAG = "pet_setup";
 
 static esp_netif_t *s_ap;
-static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
-static bool s_open, s_dns_task;  // guarded by s_lock
+static struct udp_pcb *s_dns;  // only for the TCP/IP task
 
 static uint32_t ap_address(void)
 {
@@ -25,49 +23,44 @@ static uint32_t ap_address(void)
     return ip.ip.addr;
 }
 
-static int dns_socket(void)
+// Runs on the TCP/IP task, which has a small stack.
+static void dns_query(void *arg, struct udp_pcb *pcb, struct pbuf *query, const ip_addr_t *from, u16_t port)
 {
-    int fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (fd < 0) return -1;
-    struct timeval wait = {.tv_sec = 1};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
-    // Not on the station side: this must not answer the home network.
-    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = ap_address()};
-    if (bind(fd, (struct sockaddr *)&a, sizeof(a)) == 0) return fd;
-    close(fd);
-    return -1;
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, DNS_BUF_SIZE, PBUF_RAM);  // in one piece
+    if (p) {
+        size_t len = pbuf_copy_partial(query, p->payload, DNS_BUF_SIZE, 0);
+        len = dns_answer(p->payload, len, DNS_BUF_SIZE, ip_2_ip4(&pcb->local_ip)->addr);
+        if (len) {
+            pbuf_realloc(p, len);
+            udp_sendto(pcb, p, from, port);
+        }
+        pbuf_free(p);
+    }
+    pbuf_free(query);
 }
 
-static void dns_task(void *arg)
+static esp_err_t dns_open(void *address)
 {
-    uint8_t buf[DNS_BUF_SIZE];
-    int fd = -1;
-    for (;;) {
-        portENTER_CRITICAL(&s_lock);
-        bool open = s_open;
-        portEXIT_CRITICAL(&s_lock);
-        if (!open) {
-            if (fd >= 0) close(fd);
-            fd = -1;
-            // Setup may have been opened again in the meantime.
-            portENTER_CRITICAL(&s_lock);
-            bool stop = !s_open;
-            if (stop) s_dns_task = false;
-            portEXIT_CRITICAL(&s_lock);
-            if (stop) vTaskDelete(NULL);
-        }
-        if (fd < 0 && (fd = dns_socket()) < 0) {
-            ESP_LOGW(TAG, "DNS: %s", strerror(errno));
-            vTaskDelay(pdMS_TO_TICKS(1000));
-            continue;
-        }
-        struct sockaddr_in from;
-        socklen_t from_len = sizeof(from);
-        int n = recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&from, &from_len);
-        if (n <= 0) continue;
-        size_t reply = dns_answer(buf, n, sizeof(buf), ap_address());
-        if (reply) sendto(fd, buf, reply, 0, (struct sockaddr *)&from, from_len);
+    if (s_dns) return ESP_OK;
+    struct udp_pcb *pcb = udp_new_ip_type(IPADDR_TYPE_V4);
+    if (!pcb) return ESP_ERR_NO_MEM;
+    // Not on the station side: this must not answer the home network.
+    ip_addr_t a;
+    ip_addr_set_ip4_u32_val(a, *(uint32_t *)address);
+    if (udp_bind(pcb, &a, 53) != ERR_OK) {
+        udp_remove(pcb);
+        return ESP_FAIL;
     }
+    udp_recv(pcb, dns_query, NULL);
+    s_dns = pcb;
+    return ESP_OK;
+}
+
+static esp_err_t dns_close(void *arg)
+{
+    if (s_dns) udp_remove(s_dns);
+    s_dns = NULL;
+    return ESP_OK;
 }
 
 esp_err_t pet_setup_init(void)
@@ -88,26 +81,16 @@ esp_err_t pet_setup_open(void)
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_APSTA), TAG, "mode");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &c), TAG, "access point");
 
-    portENTER_CRITICAL(&s_lock);
-    s_open = true;
-    bool start = !s_dns_task;
-    s_dns_task = true;
-    portEXIT_CRITICAL(&s_lock);
     // Without DNS the page still works, but does not open by itself.
-    if (start && xTaskCreate(dns_task, "pet_dns", 3072, NULL, 4, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "no memory for DNS");
-        portENTER_CRITICAL(&s_lock);
-        s_dns_task = false;
-        portEXIT_CRITICAL(&s_lock);
-    }
+    uint32_t address = ap_address();
+    esp_err_t err = address ? esp_netif_tcpip_exec(dns_open, &address) : ESP_ERR_INVALID_STATE;
+    if (err != ESP_OK) ESP_LOGE(TAG, "DNS: %s", esp_err_to_name(err));
     return ESP_OK;
 }
 
 void pet_setup_close(void)
 {
-    portENTER_CRITICAL(&s_lock);
-    s_open = false;
-    portEXIT_CRITICAL(&s_lock);
+    esp_netif_tcpip_exec(dns_close, NULL);
     esp_wifi_set_mode(WIFI_MODE_STA);
 }
 
