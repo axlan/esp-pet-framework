@@ -20,6 +20,15 @@ class Device:
         transport = httpx.HTTPTransport(socket_options=[(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)])
         self.http = httpx.Client(base_url=f"http://{host}", headers={"X-Pet": "1"}, timeout=timeout, transport=transport)
 
+    def close(self) -> None:
+        self.http.close()
+
+    def __enter__(self) -> Device:
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
     def _request(self, method: str, path: str, **kw) -> httpx.Response:
         try:
             r = self.http.request(method, f"/api/pet/{path}", **kw)
@@ -93,15 +102,13 @@ class Device:
         if image.chip != before["chip"]:
             raise EspetError(f"image is for {image.chip}, the device is {before['chip']}")
         self.push(image, force, progress)
-        done = time.monotonic()
         status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
         seen_new = False
 
         def settled(info: dict) -> bool:
             nonlocal seen_new
-            restarted = info["uptime_s"] <= time.monotonic() - done + 1
-            if not restarted:
-                return False
+            if info.get("boot_id") == before.get("boot_id"):
+                return False  # has not restarted yet
             if info["ota"]["slot"] == before["ota"]["slot"]:
                 return True
             if not seen_new:

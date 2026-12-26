@@ -22,19 +22,19 @@ class Result:
 
 
 def _finish(host: str, cfg: Settings, extra: dict, status: Status) -> Result:
-    dev = Device(host)
-    info = dev.wait(lambda i: True, 30)
-    if extra:
-        status("Sending settings")
-        dev.set_config(extra)
-    mqtt = None
-    if extra.get("mqtt_host"):
-        status(f"Waiting for the device to reach the broker at {extra['mqtt_host']}")
-        try:
-            dev.wait(lambda i: i["mqtt"]["connected"], 40)
-            mqtt = True
-        except NotFound:
-            mqtt = False
+    with Device(host) as dev:
+        info = dev.wait(lambda i: True, 30)
+        if extra:
+            status("Sending settings")
+            dev.set_config(extra)
+        mqtt = None
+        if extra.get("mqtt_host"):
+            status(f"Waiting for the device to reach the broker at {extra['mqtt_host']}")
+            try:
+                dev.wait(lambda i: i["mqtt"]["connected"], 40)
+                mqtt = True
+            except NotFound:
+                mqtt = False
     return Result(info["id"], host, mqtt)
 
 
@@ -63,8 +63,7 @@ def over_ap(ssid: str, cfg: Settings, extra: dict, ap_password: str = "", status
     _need_wifi(cfg)
     values = _values(cfg, extra)
     status(f"Joining {ssid}")
-    with softap.joined(ssid, ap_password) as address:
-        dev = Device(address)
+    with softap.joined(ssid, ap_password) as address, Device(address) as dev:
         id = dev.wait(lambda i: True, 20)["id"]
         # Settings first: adding the network can end this connection.
         if values:

@@ -44,7 +44,7 @@ static const pet_command_t HANG = {.name = "hang", .help = "Stop the app loop", 
 
 static void count_task(void *arg)
 {
-    pet_health_t health = pet_health_register("counter", 15000);
+    pet_health_t health = (pet_health_t)(intptr_t)arg;
     char topic[64], text[16];
     pet_topic(topic, sizeof(topic), "count");
     while (!s_hang) {
@@ -60,7 +60,8 @@ static void app_start(void)
 {
     if (pet_get_bool("crash_at_start")) abort();
     ESP_LOGI(TAG, "app running");
-    xTaskCreate(count_task, "count", 4096, NULL, 5, NULL);
+    pet_health_t health = pet_health_register("counter", 15000);
+    xTaskCreate(count_task, "count", 4096, (void *)(intptr_t)health, 5, NULL);
 }
 
 void app_main(void)

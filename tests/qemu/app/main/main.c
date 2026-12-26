@@ -1,14 +1,17 @@
 // App for tests/qemu. The harness patches the version in the image, and the
 // version selects how the app misbehaves, so one build covers every case.
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "esp_app_desc.h"
 #include "esp_attr.h"
+#include "esp_http_server.h"
 #include "esp_pet.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "soc/timer_group_reg.h"
 
 // QEMU keeps an interrupt that is active during a restart active for ever, and
@@ -31,6 +34,7 @@ static atomic_bool s_stop;
 static const pet_setting_t LEVEL = {
     .key = "level", .type = PET_INT, .help = "A number", .def = "7", .min = 0, .max = 100,
 };
+static const pet_setting_t BIG = {.key = "big", .type = PET_INT, .help = "A large number", .def = "0"};
 static const pet_setting_t LABEL = {.key = "label", .type = PET_STRING, .help = "Text", .def = "none"};
 static const pet_setting_t CRASH_AT_START = {
     .key = "crash_at_start", .type = PET_BOOL, .help = "Crash when the app starts", .def = "false",
@@ -64,9 +68,47 @@ static esp_err_t hang(const cJSON *args, cJSON *result, void *ctx)
 }
 static const pet_command_t HANG = {.name = "hang", .help = "Stop feeding", .handler = hang};
 
+// Uses up the app's NVS partition, except for gaps that fit a number but not a
+// long text.
+static esp_err_t fill(const cJSON *args, cJSON *result, void *ctx)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open_from_partition("app_nvs", "ballast", NVS_READWRITE, &h);
+    if (err != ESP_OK) return err;
+    char key[16];
+    int n = 0;
+    static char text[3500];
+    for (size_t len = sizeof(text) - 1; len > 100; len /= 2) {
+        memset(text, 'x', len);
+        text[len] = 0;
+        do snprintf(key, sizeof(key), "k%d", n++);
+        while (nvs_set_str(h, key, text) == ESP_OK);
+    }
+    nvs_close(h);
+    cJSON_AddNumberToObject(result, "entries", n);
+    return ESP_OK;
+}
+static const pet_command_t FILL = {.name = "fill", .help = "Fill the settings partition", .handler = fill};
+
+static void flood_task(void *arg)
+{
+    char topic[64];
+    pet_topic(topic, sizeof(topic), "flood");
+    for (;;) {
+        pet_mqtt_publish(topic, "x", 1, 0, false);
+        vTaskDelay(1);
+    }
+}
+static esp_err_t flood(const cJSON *args, cJSON *result, void *ctx)
+{
+    for (int i = 0; i < 2; i++) xTaskCreate(flood_task, "flood", 3072, NULL, 5 + i, NULL);
+    return ESP_OK;
+}
+static const pet_command_t FLOOD = {.name = "flood", .help = "Publish constantly", .handler = flood};
+
 static void app_task(void *arg)
 {
-    pet_health_t h = pet_health_register("app", 3000);
+    pet_health_t h = (pet_health_t)(intptr_t)arg;
     for (;;) {
         if (!s_stop) pet_health_feed(h);
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -82,18 +124,34 @@ static void app_start(void)
         pet_health_register("never fed", 3600000);
         return;
     }
-    xTaskCreate(app_task, "app", 3072, NULL, 5, NULL);
+    if (strstr(version, "stuck")) {
+        for (;;) vTaskDelay(1000);  // never returns
+    }
+    pet_health_t h = pet_health_register("app", 3000);
+    xTaskCreate(app_task, "app", 3072, (void *)(intptr_t)h, 5, NULL);
+}
+
+static esp_err_t get_hello(httpd_req_t *req) { return httpd_resp_sendstr(req, "hello"); }
+
+static void on_http(void *server)
+{
+    static const httpd_uri_t route = {.uri = "/hello", .method = HTTP_GET, .handler = get_hello};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &route));
 }
 
 void app_main(void)
 {
     pet_register_setting(&LEVEL);
     pet_register_setting(&LABEL);
+    pet_register_setting(&BIG);
+    pet_register_command(&FILL);
+    pet_register_command(&FLOOD);
     pet_register_setting(&CRASH_AT_START);
     pet_register_command(&ECHO);
     pet_register_command(&CRASH);
     pet_register_command(&HANG);
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;
+    cfg.on_http = on_http;
     ESP_ERROR_CHECK(pet_start(&cfg));
 }

@@ -17,9 +17,9 @@ static void loop_app()
     delay(pet_get_int("blink_ms"));
 }
 
-static void arduino_task(void *)
+static void arduino_task(void *arg)
 {
-    pet_health_t health = pet_health_register("loop", 30000);
+    pet_health_t health = (pet_health_t)(intptr_t)arg;
     setup_app();
     for (;;) {
         loop_app();
@@ -31,7 +31,8 @@ static void arduino_task(void *)
 static void app_start()
 {
     initArduino();
-    xTaskCreatePinnedToCore(arduino_task, "arduino", 8192, nullptr, 1, nullptr, CONFIG_ARDUINO_RUNNING_CORE);
+    pet_health_t health = pet_health_register("loop", 30000);
+    xTaskCreatePinnedToCore(arduino_task, "arduino", 8192, (void *)(intptr_t)health, 1, nullptr, CONFIG_ARDUINO_RUNNING_CORE);
 }
 
 extern "C" void app_main()

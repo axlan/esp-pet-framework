@@ -9,6 +9,7 @@
 #include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_ota_ops.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
@@ -43,7 +44,9 @@ static const verify_cfg_t VERIFY_CFG = {
 static struct {
     pet_config_t cfg;
     char id[40];
+    uint32_t boot_id;             // differs on every boot
     bool started;
+    volatile bool app_started;    // app_start has returned, or is skipped
     bool safe_mode;
     bool pending_image;
     bool offline_ota;
@@ -74,6 +77,7 @@ const char *pet_id(void) { return s.id; }
 bool pet_in_safe_mode(void) { return s.safe_mode; }
 bool pet_image_pending(void) { return s.pending_image; }
 uint32_t pet_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+uint32_t pet_uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
 
 const char *pet_version(void)
 {
@@ -105,7 +109,7 @@ void pet_restart(uint32_t delay_ms)
 void pet_restart_app(uint32_t delay_ms)
 {
     // Someone asked for this, perhaps after fixing a setting, so leave safe mode.
-    if (s.safe_mode) boot_policy_retry_app(&s_boot, &BOOT_CFG);
+    if (s.safe_mode) boot_policy_retry_app(&s_boot, &BOOT_CFG, false);
     pet_restart(delay_ms);
 }
 
@@ -206,8 +210,8 @@ static void check_health(uint32_t now)
     if (s.pending_image) {
         // An image pushed over the setup AP cannot be asked to have WiFi.
         bool net = pet_is_online() || (s.offline_ota && pet_net_setup_open());
-        switch (verify_policy_step(&s.verify, net && s.http_ok && pet_health_all_fed(), now,
-                                   &VERIFY_CFG)) {
+        bool ok = net && s.http_ok && s.app_started && pet_health_all_fed();
+        switch (verify_policy_step(&s.verify, ok, now, &VERIFY_CFG)) {
             case VERIFY_CONFIRM:
                 if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
                     ESP_LOGI(TAG, "new image confirmed");
@@ -227,15 +231,15 @@ static void check_health(uint32_t now)
         }
     }
 
-    if (!s.healthy_done && now >= CONFIG_PET_HEALTHY_AFTER_S * 1000) {
+    if (!s.healthy_done && pet_uptime_s() >= CONFIG_PET_HEALTHY_AFTER_S) {
         s.healthy_done = true;
         boot_policy_healthy(&s_boot);
     }
 
-    if (s.safe_mode && now >= CONFIG_PET_SAFE_MODE_RETRY_S * 1000 && !pet_ota_busy() &&
-        !pet_net_setup_clients()) {
+    if (s.safe_mode && !s.restart_set && !pet_ota_busy() && !pet_net_setup_clients() &&
+        pet_uptime_s() >= boot_policy_retry_wait_s(&s_boot, CONFIG_PET_SAFE_MODE_RETRY_S)) {
         ESP_LOGW(TAG, "leaving safe mode to try the app again");
-        boot_policy_retry_app(&s_boot, &BOOT_CFG);
+        boot_policy_retry_app(&s_boot, &BOOT_CFG, true);
         pet_restart(0);
     }
 }
@@ -327,11 +331,21 @@ static void decide_boot_mode(void)
 esp_err_t pet_start(const pet_config_t *config)
 {
     if (s.started) return ESP_ERR_INVALID_STATE;
-    if (!config || !project_ok(config->project)) {
-        ESP_LOGE(TAG, "project must be 1-24 characters from a-z, 0-9 and -");
+    if (!config) return ESP_ERR_INVALID_ARG;
+    // Updates are matched by the name in the image, so there can be only one.
+    const char *built_as = esp_app_get_description()->project_name;
+    if (config->project && strcmp(config->project, built_as)) {
+        ESP_LOGE(TAG, "project '%s' must be the name in project() in CMakeLists.txt, which is '%s'",
+                 config->project, built_as);
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!project_ok(built_as)) {
+        ESP_LOGE(TAG, "project '%s' must be 1-24 characters from a-z, 0-9 and -", built_as);
         return ESP_ERR_INVALID_ARG;
     }
     s.cfg = *config;
+    s.cfg.project = built_as;
+    s.boot_id = esp_random();
     size_t dump_addr, dump_size;  // IDF has already verified the dump during startup
     s.coredump = esp_core_dump_image_get(&dump_addr, &dump_size) == ESP_OK;
     pet_ota_init();
@@ -359,8 +373,13 @@ esp_err_t pet_start(const pet_config_t *config)
     err = pet_http_start();
     s.http_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server: %s", esp_err_to_name(err));
+    // Before the WiFi library adds a catch-all, after which no route can be added.
+    if (s.http_ok && !s.safe_mode && s.cfg.on_http) s.cfg.on_http(pet_http_server());
     err = pet_net_start(pet_http_server());
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi: %s", esp_err_to_name(err));
+    // This image came through the setup network. Open it again, so that the
+    // image can be confirmed and whoever sent it can see the result.
+    if (s.offline_ota) pet_net_request_setup();
 
 #if CONFIG_PET_BUTTON_GPIO >= 0
     gpio_config_t io = {.pin_bit_mask = 1ULL << CONFIG_PET_BUTTON_GPIO,
@@ -376,6 +395,7 @@ esp_err_t pet_start(const pet_config_t *config)
     }
     s.started = true;
     if (!s.safe_mode && s.cfg.app_start) s.cfg.app_start();
+    s.app_started = true;
     return ESP_OK;
 }
 
@@ -392,7 +412,10 @@ void pet_info_json(cJSON *out)
     cJSON_AddStringToObject(out, "state", pet_net_state());
     cJSON_AddBoolToObject(out, "safe_mode", s.safe_mode);
     cJSON_AddBoolToObject(out, "setup_open", pet_net_setup_open());
-    cJSON_AddNumberToObject(out, "uptime_s", pet_now_ms() / 1000);
+    char boot_id[9];
+    snprintf(boot_id, sizeof(boot_id), "%08x", (unsigned)s.boot_id);
+    cJSON_AddStringToObject(out, "boot_id", boot_id);
+    cJSON_AddNumberToObject(out, "uptime_s", pet_uptime_s());
     cJSON_AddStringToObject(out, "reset_reason", reset_name(s.reset));
     cJSON_AddNumberToObject(out, "crashes", s_boot.crashes);
     cJSON_AddBoolToObject(out, "coredump", s.coredump);

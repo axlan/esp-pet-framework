@@ -38,15 +38,19 @@ async function info(){try{
     +(i.mqtt.configured?`, MQTT ${i.mqtt.connected?'connected':'not connected'}`:'')+(i.safe_mode?'. SAFE MODE: the app is not running.':'')
   return i}catch(e){}}
 $('scan').onclick=async()=>{const b=$('scan');b.disabled=true;b.textContent='Searching…'
-  try{const d=await(await fetch('/api/wifi/scan')).json();$('nets').replaceChildren(...d.networks.filter(n=>n.ssid).map(n=>
+  try{const d=(await api('cmd/wifi-scan','POST')).result;$('nets').replaceChildren(...d.networks.map(n=>
     el('button',{type:'button',onclick(){$('ssid').value=n.ssid;$('pass').focus()}},n.ssid,el('span',{},n.rssi+' dBm'))))
   }catch(e){say('Search failed. Try again.',1)}
   b.disabled=false;b.textContent='Find networks'}
+let bad=''  // saved from here, but never worked
 $('wifi').onsubmit=async e=>{e.preventDefault();const s=$('ssid').value
-  try{await api('cmd/wifi-add','POST',{ssid:s,password:$('pass').value})
+  try{const known=(await api('cmd/wifi-list','POST')).result.networks.some(n=>n.ssid==s)
+    if(bad&&bad!=s)await api('cmd/wifi-forget','POST',{ssid:bad}).catch(()=>{})
+    if(bad!=s)bad=known?'':s
+    await api('cmd/wifi-add','POST',{ssid:s,password:$('pass').value})
     say(`Saved. Connecting to ${s}…`)
     for(let k=0;k<20;k++){await new Promise(r=>setTimeout(r,1500));const i=await info()
-      if(i&&i.wifi.connected&&i.wifi.ssid==s)return say(`Connected. Address on your network: ${i.wifi.ip}`)}
+      if(i&&i.wifi.connected&&i.wifi.ssid==s){bad='';return say(`Connected. Address on your network: ${i.wifi.ip}`)}}
     say(`Not connected to ${s} yet. Check the password. The device keeps trying.`,1)
   }catch(x){say(x.message,1)}}
 let F=[]

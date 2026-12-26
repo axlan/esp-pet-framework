@@ -80,7 +80,7 @@ static void app_retry_returns_to_safe_after_one_crash(void)
     boot_record_t r = noise();
     START(r, BOOT_RESET_POWER);
     for (int i = 0; i < 3; i++) START(r, BOOT_RESET_CRASH);
-    boot_policy_retry_app(&r, &CFG);
+    boot_policy_retry_app(&r, &CFG, false);
     CHECK(START(r, BOOT_RESET_REQUESTED) == BOOT_NORMAL);
     CHECK(START(r, BOOT_RESET_CRASH) == BOOT_SAFE);
 }
@@ -134,6 +134,30 @@ static void erasing_the_cause_starts_clean(void)
     CHECK(START(r, BOOT_RESET_CRASH) == BOOT_SAFE);
 }
 
+static void automatic_retries_back_off(void)
+{
+    boot_record_t r = noise();
+    START(r, BOOT_RESET_POWER);
+    for (int i = 0; i < 3; i++) START(r, BOOT_RESET_CRASH);
+    const uint32_t want[] = {600, 2400, 9600, 38400, 86400, 86400};
+    for (int i = 0; i < 6; i++) {
+        CHECK(boot_policy_retry_wait_s(&r, 600) == want[i]);
+        boot_policy_healthy(&r);  // safe mode running well says nothing about the app
+        boot_policy_retry_app(&r, &CFG, true);
+        CHECK(START(r, BOOT_RESET_REQUESTED) == BOOT_NORMAL);
+        CHECK(START(r, BOOT_RESET_CRASH) == BOOT_SAFE);
+    }
+    for (int i = 0; i < 300; i++) boot_policy_retry_app(&r, &CFG, true);
+    CHECK(boot_policy_retry_wait_s(&r, 600) == 86400);
+    CHECK(boot_policy_retry_wait_s(&r, 100000) == 100000);  // a longer setting wins
+
+    boot_policy_healthy(&r);  // now in normal mode
+    CHECK(boot_policy_retry_wait_s(&r, 600) == 600);
+    boot_policy_retry_app(&r, &CFG, true);
+    boot_policy_retry_app(&r, &CFG, false);  // someone asked, perhaps after a fix
+    CHECK(boot_policy_retry_wait_s(&r, 600) == 600);
+}
+
 int main(void)
 {
     RUN(crash_loop_escalates);
@@ -147,5 +171,6 @@ int main(void)
     RUN(requested_safe_mode_is_one_shot);
     RUN(new_image_and_power_cycle_start_clean);
     RUN(image_verification);
+    RUN(automatic_retries_back_off);
     return 0;
 }

@@ -8,6 +8,7 @@ import socket
 import threading
 
 from .broker import Broker
+from .errors import EspetError
 from .image import Image
 
 
@@ -25,11 +26,23 @@ def withdraw(broker: Broker, project: str) -> None:
     broker.publish(topic(project), "", retain=True)
 
 
-def local_address(towards: str) -> str:
-    """This PC's address on the network that `towards` is on. Sends nothing."""
+def _route(towards: str) -> str:
+    """This PC's address on the way to `towards`. Sends nothing."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.connect((towards, 9))
         return s.getsockname()[0]
+
+
+def local_address(broker: str) -> str:
+    """This PC's address as devices see it: on the broker's network or, when the
+    broker runs on this PC, on the default route's."""
+    try:
+        address = _route(broker)
+        if address.startswith("127."):
+            address = _route("192.0.2.1")  # reserved for documentation, so never local
+    except OSError as e:
+        raise EspetError(f"cannot tell this PC's address, use --host: {e}") from e
+    return address
 
 
 class Server:

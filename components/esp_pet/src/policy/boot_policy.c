@@ -54,7 +54,7 @@ boot_mode_t boot_policy_start(boot_record_t *r, uint32_t image_id, boot_reset_t 
 
 void boot_policy_healthy(boot_record_t *r)
 {
-    if (r->mode == BOOT_NORMAL) r->crashes = 0;
+    if (r->mode == BOOT_NORMAL) r->crashes = r->retries = 0;
     r->safe_crashes = 0;
     seal(r);
 }
@@ -71,8 +71,10 @@ void boot_policy_request_safe(boot_record_t *r)
     seal(r);
 }
 
-void boot_policy_retry_app(boot_record_t *r, const boot_cfg_t *cfg)
+void boot_policy_retry_app(boot_record_t *r, const boot_cfg_t *cfg, bool automatic)
 {
+    if (automatic) bump(&r->retries);
+    else r->retries = 0;
     // One more crash is enough to come straight back to safe mode.
     r->crashes = cfg->crashes_to_safe ? cfg->crashes_to_safe - 1 : 0;
     r->safe_crashes = 0;
@@ -81,9 +83,17 @@ void boot_policy_retry_app(boot_record_t *r, const boot_cfg_t *cfg)
     seal(r);
 }
 
+uint32_t boot_policy_retry_wait_s(const boot_record_t *r, uint32_t first_s)
+{
+    const uint32_t day = 24 * 60 * 60;
+    uint32_t wait = first_s;
+    for (int i = 0; i < r->retries && wait < day; i++) wait = wait > day / 4 ? day : wait * 4;
+    return wait;
+}
+
 void boot_policy_forget(boot_record_t *r)
 {
-    r->crashes = r->safe_crashes = r->want_safe = 0;
+    r->crashes = r->safe_crashes = r->want_safe = r->retries = 0;
     r->mode = BOOT_NORMAL;
     seal(r);
 }

@@ -44,6 +44,15 @@ void pet_net_list(cJSON *array)
     cJSON_AddNumberToObject(o, "priority", 10);
     cJSON_AddItemToArray(array, o);
 }
+esp_err_t pet_net_scan(cJSON *array)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "ssid", "qemu");
+    cJSON_AddNumberToObject(o, "rssi", -42);
+    cJSON_AddBoolToObject(o, "open", true);
+    cJSON_AddItemToArray(array, o);
+    return ESP_OK;
+}
 void pet_net_info(cJSON *out)
 {
     cJSON_AddBoolToObject(out, "connected", s_has_ip);

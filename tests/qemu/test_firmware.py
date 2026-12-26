@@ -1,4 +1,5 @@
 import json
+import queue
 import threading
 import time
 
@@ -6,7 +7,7 @@ import httpx
 import pytest
 from conftest import HOST, free_port
 
-from espet import NotFound, Rejected, RolledBack
+from espet import Device, NotFound, Rejected, RolledBack
 from espet.release import Server, announce
 
 
@@ -24,7 +25,7 @@ def test_http_api(board):
 
     # settings: typed, ranged, all or nothing, secrets hidden
     assert d.config()["app"]["level"] == 7
-    assert d.set_config({"level": "55", "label": 'a "b" é'})["app"] == {"level": 55, "label": 'a "b" é', "crash_at_start": False}
+    assert d.set_config({"level": "55", "label": 'a "b" é'})["app"] == {"level": 55, "label": 'a "b" é', "crash_at_start": False, "big": 0}
     for bad in ({"level": 101}, {"level": "x"}, {"nope": 1}, {"label": "changed", "level": -1}):
         with pytest.raises(Rejected) as e:
             d.set_config(bad)
@@ -33,18 +34,30 @@ def test_http_api(board):
     c = d.set_config({"mqtt_pass": "hunter2"})
     assert c["secrets"]["mqtt_pass"] is True and "hunter2" not in json.dumps(d.config())
 
+    # numbers: large ones, text, and the last of two equal keys
+    base = f"http://{d.host}/api/pet"
+    d.set_config({"big": 10**15})
+    assert d.config()["app"]["big"] == 10**15
+    r = httpx.patch(f"{base}/config", content=b'{"level": 1, "level": 55}', headers={"X-Pet": "1"})
+    assert r.json()["app"]["level"] == 55
+
     # commands
     assert d.cmd("echo", {"value": 5}) == {"value": 5}
+    assert d.cmd("echo", {"value": "-6"}) == {"value": -6}
+    assert d.cmd("wifi-scan")["networks"][0]["ssid"] == "qemu"
+    assert httpx.get(f"http://{d.host}/hello").text == "hello"  # the app's own route
     for name, args in (("echo", {}), ("echo", {"value": "x"}), ("missing", {})):
         with pytest.raises(Rejected):
             d.cmd(name, args)
 
     # writes from another site's page are refused, and so is junk
-    base = f"http://{d.host}/api/pet"
     assert httpx.patch(f"{base}/config", json={"level": 1}).status_code == 403
     assert httpx.post(f"{base}/cmd/factory-reset").status_code == 403
     assert httpx.post(f"{base}/ota", content=b"x" * 500).status_code == 403
     assert httpx.post(f"{base}/cmd/echo", content=b"{", headers={"X-Pet": "1"}).status_code == 400
+    assert httpx.post(f"{base}/cmd/echo", content=b"[" * 4000, headers={"X-Pet": "1"}).status_code == 400
+    deep = b'{"value":' + b"[" * 1500 + b"]" * 1500 + b"}"
+    assert httpx.post(f"{base}/cmd/echo", content=deep, headers={"X-Pet": "1"}).status_code == 400
     assert httpx.patch(f"{base}/config", content=b"x" * 100_000, headers={"X-Pet": "1"}).status_code == 413
     assert d.config()["app"]["level"] == 55
 
@@ -137,7 +150,7 @@ def test_busy_while_unconfirmed(board):
     assert e.value.status == 409
 
 
-@pytest.mark.parametrize("fault", ["panic", "hang", "mute"])
+@pytest.mark.parametrize("fault", ["panic", "hang", "mute", "stuck"])
 def test_bad_ota_rolls_back(board, fault):
     board.dev.set_config({"level": 33})
     with pytest.raises(RolledBack):
@@ -238,6 +251,50 @@ def test_mqtt(board, mosquitto):
             if not b.collect(1)[id]["online"]:
                 break
         assert time.monotonic() < deadline
+
+
+def test_settings_are_all_or_nothing_when_flash_is_full(board):
+    d = board.dev
+    before = d.set_config({"label": "kept"})
+    Device(d.host, timeout=80).cmd("fill")
+    # The number fits and is written first. The text then does not.
+    with pytest.raises(Rejected, match="cannot save"):
+        d.set_config({"level": 9, "label": "x" * 200})
+    assert d.config() == before
+    board.power_off()
+    board.power_on()
+    board.wait()
+    assert d.config() == before
+
+
+def test_reconfiguring_mqtt_under_load(board, mosquitto):
+    """The client is replaced while other tasks publish through it."""
+    d = board.dev
+    id = d.info()["id"]
+    d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
+    board.wait(lambda i: i["mqtt"]["connected"])
+    d.cmd("flood")
+    for n in range(12):
+        d.set_config({"ha_prefix": f"ha{n}"})
+        time.sleep(0.4)
+        board.wait(lambda i: i["mqtt"]["connected"])
+    assert board.boots() == 1
+
+    # Home Assistant's restart is noticed under the new prefix only.
+    with mosquitto.connect() as b:
+        b.subscribe("ha11/device/#")
+        b.messages.get(timeout=10)  # the retained one
+        b.publish("ha0/status", "online")
+        with pytest.raises(queue.Empty):
+            b.messages.get(timeout=4)
+        b.publish("ha11/status", "online")
+        b.messages.get(timeout=10)
+        # text arguments, empty and deeply nested messages
+        assert b.cmd(id, "echo", {"value": "7"}) == {"value": 7}
+        b.publish(f"pet/{id}/cmd/echo", '{"value":' + "[" * 2000 + "]" * 2000 + "}")
+        b.publish("pet/pet-test/release", "[" * 4000)
+        assert b.cmd(id, "echo", {"value": 8}) == {"value": 8}
+    assert board.boots() == 1
 
 
 def test_retained_command_is_ignored(board, mosquitto):

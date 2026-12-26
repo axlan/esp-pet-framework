@@ -13,8 +13,9 @@ what makes it different:
 line tool and Python library.
 
 > **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
-> firmware in an emulator. The emulator has no radio, so WiFi setup and WiFi
-> recovery **have not been run on a board yet**. See [Testing](#testing).
+> firmware in an emulator, which has no radio. On an ESP32 board, setup over USB
+> and retries with a missing network have been run. **Joining a real network and
+> reconnecting to it have not.** See [Testing](#testing).
 
 ## Quick start
 
@@ -77,11 +78,17 @@ partition tables are required.
 | `examples/arduino_component` | Arduino code, with the Arduino core as an ESP-IDF component |
 | `examples/platformio_idf` | PlatformIO with `framework = espidf` |
 
-Two rules keep a device recoverable:
+The project name must be the one in `project()` in your `CMakeLists.txt`,
+because updates are matched by it. `NULL` uses that name.
+
+Three rules keep a device recoverable:
 
 1. **Call `pet_start()` early.** Safe mode cannot protect code that runs before it.
-2. **Register a health check** for each important task. Without one, a task
-   that is stuck but not crashing goes unnoticed.
+2. **Return from `app_start`.** New firmware is not confirmed before it does.
+3. **Register a health check** in `app_start` for each important task. Without
+   one, a task that is stuck but not crashing goes unnoticed.
+
+Add your own HTTP routes in the `on_http` callback of the config.
 
 ## What happens when things go wrong
 
@@ -92,9 +99,10 @@ Two rules keep a device recoverable:
 | WiFi gone for 3 minutes | Opens the setup network **and** keeps retrying every minute |
 | Router replaced | Add the new network from a phone or `espet setup`. Old ones are kept |
 | Internet down, or broker down | Keeps running and retrying. Never restarts for this |
-| Connected, but gateway and broker silent for 5 minutes | Reconnects WiFi |
+| Connected, but gateway and broker silent for 5 to 6 minutes | Reconnects WiFi |
+| A network sent over USB does not work | It is forgotten again |
 | New firmware crashes, hangs, or is not healthy within 5 minutes | Returns to the old firmware |
-| 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes |
+| 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes, then after 40, and so on up to a day |
 | 3 more crashes in safe mode | Returns to the previous firmware, if there is one |
 
 A device never erases your WiFi settings by itself. The times are Kconfig
@@ -122,6 +130,8 @@ to open setup, 10 s to erase everything.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
+- `release --serve` gives devices this PC's address. If it picks the wrong one,
+  set it with `--host`.
 - `find` and `setup` without `--port` send a short query to **every** USB
   serial port. Use `find --no-usb` if something else is attached.
 - Setup networks need NetworkManager (`nmcli`). USB does not.
@@ -137,7 +147,7 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 |---|---|
 | `GET info`, `schema`, `config`, `coredump` | |
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
-| `POST cmd/<name>` | JSON arguments |
+| `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |
 
 MQTT:
@@ -159,8 +169,9 @@ There is **no login**. Use it only on a network you trust:
   replace the firmware.
 - The setup network is open by default, and firmware can be replaced through it
   too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
-- The WiFi library's own API (`/api/wifi/`) accepts requests from any web page
-  you visit while on the same network. `/api/pet/` does not.
+- A web page you visit while on the same network cannot use `/api/pet/`: writes
+  need a header that browsers do not send across sites. The WiFi library's own
+  API (`/api/wifi/`) has no such check, so it is switched off.
 - MQTT passwords and WiFi keys are not encrypted in flash.
 
 ## Limits

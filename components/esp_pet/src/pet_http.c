@@ -79,7 +79,7 @@ static cJSON *read_json(httpd_req_t *req)
         got += n;
     }
     buf[got] = 0;
-    cJSON *json = cJSON_ParseWithLength(buf, got);
+    cJSON *json = pet_parse_json(buf, got);
     free(buf);
     if (!cJSON_IsObject(json)) {
         cJSON_Delete(json);

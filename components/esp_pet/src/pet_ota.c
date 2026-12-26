@@ -341,7 +341,7 @@ esp_err_t pet_ota_pull(const char *url, const char *sha, char *err, size_t err_l
 
 void pet_ota_set_release(const char *json, size_t len)
 {
-    cJSON *o = cJSON_ParseWithLength(json, len);
+    cJSON *o = pet_parse_json(json, len);
     const char *v = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "version"));
     const char *u = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "url"));
     const char *h = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "sha256"));

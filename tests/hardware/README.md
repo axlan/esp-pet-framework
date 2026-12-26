@@ -3,6 +3,10 @@
 The emulator has no radio, so nothing here has an automated test. Use
 `examples/idf_basic`, and follow along with `idf.py monitor`.
 
+Already seen on an ESP32: setup over USB is offered at once, a network that does
+not exist is reported and forgotten, retries go on while setup is open, and
+opening the USB port does not restart the board.
+
 Do number 1 first. The design depends on it.
 
 1. **Retry while setup is open.** Set the device up, switch the router off, and

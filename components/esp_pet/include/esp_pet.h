@@ -20,14 +20,20 @@ extern "C" {
 // ---------------------------------------------------------------- lifecycle
 
 typedef struct {
-    const char *project;        // [a-z0-9-], at most 24 characters
+    const char *project;        // NULL, or the same name as project() in CMakeLists.txt.
+                                // [a-z0-9-], at most 24 characters
     const char *version;        // NULL: the version in the app image
-    void (*app_start)(void);    // not called in safe mode
+    // Create your tasks here and return: a new image is not confirmed before
+    // this returns, and is rolled back in the end. Not called in safe mode.
+    void (*app_start)(void);
     void (*on_identify)(void);  // optional: blink an LED, etc.
+    // Optional: add HTTP routes to this httpd_handle_t. Settings are readable,
+    // the network is not up yet. Not called in safe mode.
+    void (*on_http)(void *server);
 } pet_config_t;
 
 #ifdef __cplusplus
-#define PET_DEFAULTS(project_, version_) (pet_config_t{project_, version_, nullptr, nullptr})
+#define PET_DEFAULTS(project_, version_) (pet_config_t{project_, version_, nullptr, nullptr, nullptr})
 #else
 #define PET_DEFAULTS(project_, version_) \
     ((pet_config_t){.project = (project_), .version = (version_)})
@@ -88,7 +94,8 @@ typedef struct {
     bool required;
 } pet_arg_t;
 
-// `args` is a validated object. Add reply fields to `result`. Runs on the HTTP
+// `args` is a validated object: numbers and booleans sent as text have been
+// converted. Add reply fields to `result`. Runs on the HTTP
 // or MQTT task, so return quickly and leave long work to an app task.
 typedef esp_err_t (*pet_command_fn_t)(const cJSON *args, cJSON *result, void *ctx);
 
@@ -128,12 +135,16 @@ esp_err_t pet_ha_add_entity(const char *object_id, const char *json);
 typedef int pet_health_t;
 // The device restarts, and the restart counts as a crash, when a registered
 // check is not fed in time. Returns a negative value when out of slots.
+// Register in app_start, not in the task being watched: a new image is confirmed
+// once every registered check is fed, so one registered late can be missed.
 pet_health_t pet_health_register(const char *name, uint32_t timeout_ms);
 void pet_health_feed(pet_health_t check);
 
 // --------------------------------------------------------------------- HTTP
 
-// httpd_handle_t of the shared server, for app routes. NULL before pet_start().
+// httpd_handle_t of the shared server. NULL before pet_start(). GET routes must
+// be added in on_http: later ones are refused, because the setup page's "/*"
+// already matches them.
 void *pet_http_server(void);
 
 #ifdef __cplusplus

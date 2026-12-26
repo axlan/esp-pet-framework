@@ -6,7 +6,7 @@
 #include "esp_random.h"
 #include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "mqtt_client.h"
 #include "pet_priv.h"
 #include "policy/net_policy.h"
@@ -24,16 +24,22 @@ typedef struct sub {
 } sub_t;
 
 static struct {
+    // `lock` guards everything down to `subs`. It is never held while calling the
+    // MQTT library, which has a lock of its own that it holds while calling us.
+    portMUX_TYPE lock;
     esp_mqtt_client_handle_t client;
-    SemaphoreHandle_t lock;  // guards `subs`, which only ever grows
-    sub_t *subs;
-    volatile bool connected, configured, dirty, waiting;
+    int users;               // tasks inside a call on `client`, which must outlive them
+    volatile bool connected, waiting;
+    uint32_t wait_from, wait_ms;
+    sub_t *subs;             // only ever grows at the head
+
+    volatile bool configured, dirty;
     volatile uint32_t dirty_at;
-    uint32_t attempts, wait_from, wait_ms, state_at;
+    uint32_t attempts, state_at;
     char status_topic[64];
     char *rx, *rx_topic;     // message being reassembled
     size_t rx_len, rx_total;
-} s;
+} s = {.lock = portMUX_INITIALIZER_UNLOCKED};
 
 // Host, user and password live as long as the client that points at them.
 static char s_host[128], s_user[128], s_pass[128];
@@ -48,10 +54,30 @@ const char *pet_topic(char *buf, size_t len, const char *suffix)
     return buf;
 }
 
+// The connected client, or NULL. It is not destroyed until client_release().
+static esp_mqtt_client_handle_t client_acquire(void)
+{
+    portENTER_CRITICAL(&s.lock);
+    esp_mqtt_client_handle_t c = s.connected ? s.client : NULL;
+    if (c) s.users++;
+    portEXIT_CRITICAL(&s.lock);
+    return c;
+}
+
+static void client_release(void)
+{
+    portENTER_CRITICAL(&s.lock);
+    s.users--;
+    portEXIT_CRITICAL(&s.lock);
+}
+
 esp_err_t pet_mqtt_publish(const char *topic, const void *data, size_t len, int qos, bool retain)
 {
-    if (!s.connected) return ESP_ERR_INVALID_STATE;
-    return esp_mqtt_client_publish(s.client, topic, data, (int)len, qos, retain) >= 0 ? ESP_OK : ESP_FAIL;
+    esp_mqtt_client_handle_t c = client_acquire();
+    if (!c) return ESP_ERR_INVALID_STATE;
+    int id = esp_mqtt_client_publish(c, topic, data, (int)len, qos, retain);
+    client_release();
+    return id >= 0 ? ESP_OK : ESP_FAIL;
 }
 
 esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool retain)
@@ -66,6 +92,14 @@ esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool reta
     return err;
 }
 
+void pet_mqtt_subscribe_now(const char *topic, int qos)
+{
+    esp_mqtt_client_handle_t c = client_acquire();
+    if (!c) return;
+    esp_mqtt_client_subscribe_single(c, topic, qos);
+    client_release();
+}
+
 esp_err_t pet_mqtt_subscribe(const char *topic, int qos, pet_mqtt_fn_t fn, void *ctx)
 {
     if (!topic || !fn) return ESP_ERR_INVALID_ARG;
@@ -76,13 +110,21 @@ esp_err_t pet_mqtt_subscribe(const char *topic, int qos, pet_mqtt_fn_t fn, void 
     sub->ctx = ctx;
     sub->qos = qos;
     memcpy(sub->topic, topic, n);
-    if (!s.lock) s.lock = xSemaphoreCreateMutex();
-    xSemaphoreTake(s.lock, portMAX_DELAY);
+    portENTER_CRITICAL(&s.lock);
     sub->next = s.subs;
     s.subs = sub;
-    xSemaphoreGive(s.lock);
-    if (s.connected) esp_mqtt_client_subscribe_single(s.client, sub->topic, qos);
+    portEXIT_CRITICAL(&s.lock);
+    pet_mqtt_subscribe_now(sub->topic, qos);
     return ESP_OK;
+}
+
+// Entries are never removed, so the list can be walked without the lock.
+static sub_t *first_sub(void)
+{
+    portENTER_CRITICAL(&s.lock);
+    sub_t *sub = s.subs;
+    portEXIT_CRITICAL(&s.lock);
+    return sub;
 }
 
 static bool topic_match(const char *f, const char *t)
@@ -104,7 +146,7 @@ static bool topic_match(const char *f, const char *t)
 
 static void run_command(const char *name, const char *data, size_t len)
 {
-    cJSON *args = len ? cJSON_ParseWithLength(data, len) : cJSON_CreateObject();
+    cJSON *args = len ? pet_parse_json(data, len) : cJSON_CreateObject();
     cJSON *reply = cJSON_CreateObject(), *result = cJSON_CreateObject();
     char err[96];
     esp_err_t res = ESP_ERR_INVALID_ARG;
@@ -135,12 +177,8 @@ static void dispatch(const char *topic, const char *data, size_t len, bool retai
         else run_command(topic + strlen(prefix), data, len);
         return;
     }
-    xSemaphoreTake(s.lock, portMAX_DELAY);
-    sub_t *sub = s.subs;
-    xSemaphoreGive(s.lock);
-    // Entries are never removed, so walking without the lock is safe and lets
-    // handlers subscribe.
-    for (; sub; sub = sub->next) {
+    pet_ha_on_message(topic, data, len);
+    for (sub_t *sub = first_sub(); sub; sub = sub->next) {
         if (topic_match(sub->topic, topic)) sub->fn(topic, data, len, sub->ctx);
     }
 }
@@ -167,7 +205,7 @@ static void on_data(const esp_mqtt_event_t *e)
         s.rx_len = 0;
     }
     if (!s.rx || !s.rx_topic || s.rx_len + e->data_len > s.rx_total) return drop_partial();
-    memcpy(s.rx + s.rx_len, e->data, e->data_len);
+    if (e->data_len) memcpy(s.rx + s.rx_len, e->data, e->data_len);
     s.rx_len += e->data_len;
     if (s.rx_len < s.rx_total) return;
     s.rx[s.rx_len] = 0;
@@ -181,25 +219,28 @@ static void publish_state(void)
     cJSON_AddStringToObject(o, "state", pet_net_state());
     cJSON_AddBoolToObject(o, "safe_mode", pet_in_safe_mode());
     cJSON_AddNumberToObject(o, "rssi", pet_net_rssi());
-    cJSON_AddNumberToObject(o, "uptime_s", pet_now_ms() / 1000);
+    cJSON_AddNumberToObject(o, "uptime_s", pet_uptime_s());
     cJSON_AddNumberToObject(o, "heap_free", esp_get_free_heap_size());
     pet_mqtt_publish_json("state", o, true);
     cJSON_Delete(o);
 }
 
-static void on_connected(void)
+static void on_connected(esp_mqtt_client_handle_t client)
 {
     char topic[80];
+    portENTER_CRITICAL(&s.lock);
+    bool current = client == s.client;
+    if (current) {
+        s.connected = true;
+        s.waiting = false;
+    }
+    portEXIT_CRITICAL(&s.lock);
+    if (!current) return;
     ESP_LOGI(TAG, "connected");
     s.attempts = 0;
-    s.waiting = false;
-    s.connected = true;
     pet_mqtt_publish(s.status_topic, "online", 6, 1, true);
-    esp_mqtt_client_subscribe_single(s.client, pet_topic(topic, sizeof(topic), "cmd/#"), 1);
-    xSemaphoreTake(s.lock, portMAX_DELAY);
-    sub_t *sub = s.subs;
-    xSemaphoreGive(s.lock);
-    for (; sub; sub = sub->next) esp_mqtt_client_subscribe_single(s.client, sub->topic, sub->qos);
+    pet_mqtt_subscribe_now(pet_topic(topic, sizeof(topic), "cmd/#"), 1);
+    for (sub_t *sub = first_sub(); sub; sub = sub->next) pet_mqtt_subscribe_now(sub->topic, sub->qos);
 
     cJSON *info = cJSON_CreateObject();
     pet_info_json(info);
@@ -211,24 +252,39 @@ static void on_connected(void)
     pet_wake();
 }
 
+// Also sent for every failed attempt.
+static void on_disconnected(esp_mqtt_client_handle_t client)
+{
+    uint32_t wait = net_backoff_ms(s.attempts, 2000, 120000, esp_random());
+    portENTER_CRITICAL(&s.lock);
+    bool current = client == s.client;
+    bool was_connected = current && s.connected;
+    if (current) {
+        s.connected = false;
+        s.wait_ms = wait;
+        s.wait_from = pet_now_ms();
+        s.waiting = true;
+    }
+    portEXIT_CRITICAL(&s.lock);
+    if (!current) return;  // being destroyed
+    s.attempts++;
+    drop_partial();
+    if (was_connected) pet_post(PET_EVENT_MQTT_DISCONNECTED, NULL, 0);
+    ESP_LOGW(TAG, "disconnected, next attempt in %u ms", (unsigned)wait);
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
+    const esp_mqtt_event_t *e = data;
     switch ((esp_mqtt_event_id_t)id) {
         case MQTT_EVENT_CONNECTED:
-            on_connected();
+            on_connected(e->client);
             break;
         case MQTT_EVENT_DISCONNECTED:
-            // Also sent for every failed attempt.
-            if (s.connected) pet_post(PET_EVENT_MQTT_DISCONNECTED, NULL, 0);
-            s.connected = false;
-            drop_partial();
-            s.wait_ms = net_backoff_ms(s.attempts++, 2000, 120000, esp_random());
-            s.wait_from = pet_now_ms();
-            s.waiting = true;
-            ESP_LOGW(TAG, "disconnected, next attempt in %u ms", (unsigned)s.wait_ms);
+            on_disconnected(e->client);
             break;
         case MQTT_EVENT_DATA:
-            on_data(data);
+            on_data(e);
             break;
         default:
             break;
@@ -242,7 +298,6 @@ static void on_release(const char *topic, const char *data, size_t len, void *ct
 
 void pet_mqtt_init(void)
 {
-    if (!s.lock) s.lock = xSemaphoreCreateMutex();
     char topic[80];
     snprintf(topic, sizeof(topic), "pet/%s/release", pet_cfg()->project);
     pet_mqtt_subscribe(topic, 1, on_release, NULL);
@@ -264,13 +319,25 @@ static void rebuild(void)
     if (s.client) {
         // Can wait for a connection attempt to time out.
         esp_task_wdt_delete(NULL);
-        if (s.connected) pet_mqtt_publish(s.status_topic, "offline", 7, 1, true);
-        s.connected = false;
-        esp_mqtt_client_destroy(s.client);
+        pet_mqtt_publish(s.status_topic, "offline", 7, 1, true);
+        portENTER_CRITICAL(&s.lock);
+        esp_mqtt_client_handle_t old = s.client;
+        bool was_connected = s.connected;
+        s.client = NULL;  // from here on nobody can start using it
+        s.connected = s.waiting = false;
+        portEXIT_CRITICAL(&s.lock);
+        for (;;) {
+            portENTER_CRITICAL(&s.lock);
+            int users = s.users;
+            portEXIT_CRITICAL(&s.lock);
+            if (!users) break;
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+        esp_mqtt_client_destroy(old);  // waits for its task, so for our handlers too
         esp_task_wdt_add(NULL);
-        s.client = NULL;
+        drop_partial();
+        if (was_connected) pet_post(PET_EVENT_MQTT_DISCONNECTED, NULL, 0);
     }
-    s.waiting = false;
     s.attempts = 0;
     pet_get_string("mqtt_host", s_host, sizeof(s_host));
     pet_get_string("mqtt_user", s_user, sizeof(s_user));
@@ -294,14 +361,17 @@ static void rebuild(void)
         .network.timeout_ms = 5000,
         .buffer.size = 2048,
     };
-    s.client = esp_mqtt_client_init(&c);
-    if (!s.client) {
+    esp_mqtt_client_handle_t client = esp_mqtt_client_init(&c);
+    if (!client) {
         ESP_LOGE(TAG, "cannot create client");
         return;
     }
-    esp_mqtt_client_register_event(s.client, ESP_EVENT_ANY_ID, on_event, NULL);
+    esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, on_event, NULL);
+    portENTER_CRITICAL(&s.lock);
+    s.client = client;
+    portEXIT_CRITICAL(&s.lock);
     ESP_LOGI(TAG, "connecting to %s:%d%s", s_host, port ? port : tls ? 8883 : 1883, tls ? " (TLS)" : "");
-    if (esp_mqtt_client_start(s.client) != ESP_OK) ESP_LOGE(TAG, "cannot start client");
+    if (esp_mqtt_client_start(client) != ESP_OK) ESP_LOGE(TAG, "cannot start client");
 }
 
 void pet_mqtt_tick(void)
@@ -309,15 +379,19 @@ void pet_mqtt_tick(void)
     if (!pet_is_online()) return;
     uint32_t now = pet_now_ms();
     if (s.dirty) {
-        if (now - s.dirty_at < 300) return;
+        if (pet_now_ms() - s.dirty_at < 300) return;
         s.dirty = false;
         rebuild();
         return;
     }
+    // Cleared before the call: the attempt can fail, and set it again, before
+    // the call returns.
+    portENTER_CRITICAL(&s.lock);
+    bool due = s.waiting && pet_now_ms() - s.wait_from >= s.wait_ms;
+    if (due) s.waiting = false;
+    portEXIT_CRITICAL(&s.lock);
     // Fails harmlessly until the client task has gone idle; tried again next tick.
-    if (s.waiting && now - s.wait_from >= s.wait_ms && esp_mqtt_client_reconnect(s.client) == ESP_OK) {
-        s.waiting = false;
-    }
+    if (due && esp_mqtt_client_reconnect(s.client) != ESP_OK) s.waiting = true;
     if (s.connected && now - s.state_at >= STATE_PERIOD_MS) {
         s.state_at = now;
         publish_state();

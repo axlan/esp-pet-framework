@@ -196,11 +196,65 @@ bool pet_get_bool(const char *key)
 static const char *json_text(const cJSON *v, char out[MAX_TEXT + 1])
 {
     if (cJSON_IsBool(v)) strcpy(out, cJSON_IsTrue(v) ? "true" : "false");
-    else if (cJSON_IsNumber(v)) snprintf(out, MAX_TEXT + 1, "%.15g", v->valuedouble);
+    else if (cJSON_IsNumber(v)) {
+        double n = v->valuedouble;
+        // Whole numbers in full: "1e+15" would not read back as one.
+        snprintf(out, MAX_TEXT + 1, fabs(n) < 9.2e18 && n == floor(n) ? "%.0f" : "%.15g", n);
+    }
     else if (cJSON_IsString(v)) {
         if (strlcpy(out, v->valuestring, MAX_TEXT + 1) > MAX_TEXT) return "too long";
     } else return "unsupported type";
     return NULL;
+}
+
+// Puts back what is in RAM, after a failure halfway through.
+static void restore(nvs_handle_t h, int i)
+{
+    const char *key = s_items[i].def->key;
+    esp_err_t err = s_items[i].value ? nvs_set_str(h, key, s_items[i].value) : nvs_erase_key(h, key);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGE(TAG, "cannot restore %s: %s", key, esp_err_to_name(err));
+    }
+}
+
+// Saves next[i] for each bit in `given`; NULL resets. NVS writes at once and has
+// no undo, so on failure the saved values are put back by hand.
+static esp_err_t save(uint64_t given, char **next, uint64_t *changed)
+{
+    nvs_handle_t h[2] = {0};
+    esp_err_t res = ESP_OK;
+    uint64_t written = 0;
+    for (int i = 0; i < s_count && res == ESP_OK; i++) {
+        if (!(given & (1ULL << i))) continue;
+        const pet_setting_t *d = s_items[i].def;
+        const char *old = s_items[i].value;
+        bool same = !strcmp(old ? old : d->def, next[i] ? next[i] : d->def);
+        if (same && (next[i] || !old)) continue;
+        bool app = s_items[i].app;
+        if (!h[app]) res = open_nvs(app, NVS_READWRITE, &h[app]);
+        if (res != ESP_OK) break;
+        written |= 1ULL << i;
+        if (!same) *changed |= 1ULL << i;
+        res = next[i] ? nvs_set_str(h[app], d->key, next[i]) : nvs_erase_key(h[app], d->key);
+        if (!next[i] && res == ESP_ERR_NVS_NOT_FOUND) res = ESP_OK;
+    }
+    for (int i = 0; i < s_count; i++) {
+        if (!(written & (1ULL << i))) continue;
+        if (res != ESP_OK) {
+            restore(h[s_items[i].app], i);
+        } else {
+            free(s_items[i].value);
+            s_items[i].value = next[i];
+            next[i] = NULL;
+        }
+    }
+    if (res != ESP_OK) *changed = 0;
+    for (int a = 0; a < 2; a++) {
+        if (!h[a]) continue;
+        nvs_commit(h[a]);
+        nvs_close(h[a]);
+    }
+    return res;
 }
 
 esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
@@ -209,7 +263,15 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
         snprintf(err, err_len, "expected a JSON object");
         return ESP_ERR_INVALID_ARG;
     }
+    char **next = calloc(s_count, sizeof(*next));
+    if (!next) {
+        snprintf(err, err_len, "out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    // Check and allocate everything first, so that little can fail later.
     char text[MAX_TEXT + 1], clean[MAX_TEXT + 1];
+    uint64_t given = 0, changed = 0;
+    esp_err_t res = ESP_OK;
     const cJSON *v;
     cJSON_ArrayForEach(v, patch) {
         int i = find(v->string);
@@ -220,48 +282,26 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
         }
         if (why) {
             snprintf(err, err_len, "%s: %s", v->string, why);
-            return i < 0 ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_ARG;
+            res = i < 0 ? ESP_ERR_NOT_FOUND : ESP_ERR_INVALID_ARG;
+            break;
         }
-    }
-
-    nvs_handle_t h[2] = {0};
-    esp_err_t res = ESP_OK;
-    uint64_t changed = 0;
-    lock();
-    cJSON_ArrayForEach(v, patch) {
-        int i = find(v->string);
-        const pet_setting_t *d = s_items[i].def;
-        bool app = s_items[i].app;
-        bool reset = cJSON_IsNull(v);
-        if (!reset) {
-            json_text(v, text);
-            normalize(d, text, clean);
+        free(next[i]);  // the key may be there twice, and the last one counts
+        next[i] = cJSON_IsNull(v) ? NULL : strdup(clean);
+        if (!cJSON_IsNull(v) && !next[i]) {
+            snprintf(err, err_len, "out of memory");
+            res = ESP_ERR_NO_MEM;
+            break;
         }
-        const char *now = s_items[i].value ? s_items[i].value : d->def;
-        const char *next = reset ? d->def : clean;
-        bool same = !strcmp(now, next);
-        if (same && !(reset && s_items[i].value)) continue;
-        if (!h[app]) res = open_nvs(app, NVS_READWRITE, &h[app]);
-        if (res == ESP_OK) {
-            if (reset) {
-                res = nvs_erase_key(h[app], d->key);
-                if (res == ESP_ERR_NVS_NOT_FOUND) res = ESP_OK;
-            } else {
-                res = nvs_set_str(h[app], d->key, clean);
-            }
-        }
-        if (res != ESP_OK) break;
-        free(s_items[i].value);
-        s_items[i].value = reset ? NULL : strdup(clean);
-        if (!same) changed |= 1ULL << i;
+        given |= 1ULL << i;
     }
-    for (int a = 0; a < 2; a++) {
-        if (!h[a]) continue;
-        esp_err_t c = nvs_commit(h[a]);
-        if (res == ESP_OK) res = c;
-        nvs_close(h[a]);
+    if (res == ESP_OK) {
+        lock();
+        res = save(given, next, &changed);
+        unlock();
+        if (res != ESP_OK) snprintf(err, err_len, "cannot save: %s", esp_err_to_name(res));
     }
-    unlock();
+    for (int i = 0; i < s_count; i++) free(next[i]);
+    free(next);
 
     for (int i = 0; i < s_count; i++) {
         if (!(changed & (1ULL << i))) continue;
@@ -269,7 +309,6 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
         if (d->on_change) d->on_change(d->key);
         pet_post(PET_EVENT_SETTING_CHANGED, d->key, strlen(d->key) + 1);
     }
-    if (res != ESP_OK) snprintf(err, err_len, "cannot save: %s", esp_err_to_name(res));
     return res;
 }
 

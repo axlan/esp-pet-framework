@@ -6,9 +6,9 @@ import sys
 import pytest
 from fake import FakeDevice
 
-from espet import cli, device, discover, settings, setup, softap
+from espet import cli, device, discover, release, settings, setup, softap
 from espet.discover import Found
-from espet.errors import EspetError, NotFound
+from espet.errors import EspetError, NotFound, RolledBack
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +71,50 @@ def test_a_command_that_may_have_run_is_not_sent_again(monkeypatch, capsys, dev)
     dev.delay_cmd = 1
     assert run(monkeypatch, capsys, "cmd", "proj", "echo", "value=4")[0] == 3
     assert sum(p == "cmd/echo" for _, p, _ in dev.requests) == 1
+
+
+def test_mqtt_arguments_are_sent_as_text(monkeypatch):
+    sent = []
+
+    class FakeBroker:
+        def __init__(self, cfg): ...
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *_: None
+        cmd = lambda self, *a: sent.append(a) or {}
+
+    monkeypatch.setattr(cli, "Broker", FakeBroker)
+    monkeypatch.setattr(discover, "over_mqtt", lambda cfg: [Found("p-000001")])
+    cli.run_command("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"}, "mqtt")
+    assert sent == [("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"})]
+
+
+def test_release_address_is_reachable_from_devices(monkeypatch):
+    routes = {"127.0.0.1": "127.0.0.1", "192.0.2.1": "192.168.1.5", "10.0.0.9": "10.0.0.2"}
+    monkeypatch.setattr(release, "_route", routes.__getitem__)
+    assert release.local_address("127.0.0.1") == "192.168.1.5"
+    assert release.local_address("10.0.0.9") == "10.0.0.2"
+
+
+def _boot(id, slot, confirmed=True):
+    return {"id": "p", "chip": "esp32", "version": slot, "boot_id": id, "uptime_s": 0,
+            "ota": {"slot": slot, "confirmed": confirmed}}  # fmt: skip
+
+
+@pytest.mark.parametrize("last, good", [(_boot("b", "ota_1"), True), (_boot("c", "ota_0"), False)])
+def test_ota_recognizes_a_restart_by_its_boot_id(monkeypatch, last, good):
+    # Uptime 0 throughout: a device that had only just started when asked.
+    seen = iter([_boot("a", "ota_0"), _boot("a", "ota_0"), _boot("b", "ota_1", False), last])
+    d = device.Device("x")
+    monkeypatch.setattr(d, "_request", lambda *a, **k: type("R", (), {"json": lambda self: next(seen)})())
+    monkeypatch.setattr(d, "push", lambda *a: None)
+    monkeypatch.setattr(device.time, "sleep", lambda s: None)
+    image = type("I", (), {"chip": "esp32"})
+    if good:
+        assert d.ota(image)["boot_id"] == "b"
+    else:
+        with pytest.raises(RolledBack):
+            d.ota(image)
+    assert next(seen, None) is None
 
 
 def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):

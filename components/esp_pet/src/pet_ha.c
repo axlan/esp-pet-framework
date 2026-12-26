@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
 #include "pet_priv.h"
 
 static const char *TAG = "pet_ha";
@@ -31,13 +32,17 @@ static const entity_t BUILTIN[] = {
 };
 
 static entity_t s_app[CONFIG_PET_MAX_HA_ENTITIES];
-static int s_app_count;
+static int s_app_count;  // entries below it never change
+static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 esp_err_t pet_ha_add_entity(const char *object_id, const char *json)
 {
     if (!object_id || !json) return ESP_ERR_INVALID_ARG;
-    if (s_app_count >= CONFIG_PET_MAX_HA_ENTITIES) return ESP_ERR_NO_MEM;
-    s_app[s_app_count++] = (entity_t){object_id, json};
+    portENTER_CRITICAL(&s_lock);
+    bool fits = s_app_count < CONFIG_PET_MAX_HA_ENTITIES;
+    if (fits) s_app[s_app_count++] = (entity_t){object_id, json};
+    portEXIT_CRITICAL(&s_lock);
+    if (!fits) return ESP_ERR_NO_MEM;
     pet_ha_refresh();
     return ESP_OK;
 }
@@ -99,7 +104,10 @@ static void publish_discovery(void)
     cJSON_AddStringToObject(origin, "name", "esp_pet");
     cJSON *cmps = cJSON_AddObjectToObject(root, "cmps");
     add_entities(cmps, BUILTIN, sizeof(BUILTIN) / sizeof(BUILTIN[0]));
-    add_entities(cmps, s_app, s_app_count);
+    portENTER_CRITICAL(&s_lock);
+    int count = s_app_count;
+    portEXIT_CRITICAL(&s_lock);
+    add_entities(cmps, s_app, count);
 
     char *text = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -133,20 +141,28 @@ void pet_ha_refresh(void)
     pet_ha_publish_update();
 }
 
-static void on_birth(const char *topic, const char *data, size_t len, void *ctx)
+// Where Home Assistant announces that it has started. False if discovery is off.
+static bool birth_topic(char *buf, size_t len)
 {
-    if (len == 6 && !memcmp(data, "online", 6)) pet_ha_refresh();
+    char prefix[64];
+    pet_get_string("ha_prefix", prefix, sizeof(prefix));
+    snprintf(buf, len, "%s/status", prefix);
+    return prefix[0] != 0;
+}
+
+void pet_ha_on_message(const char *topic, const char *data, size_t len)
+{
+    char birth[80];
+    if (len == 6 && !memcmp(data, "online", 6) && birth_topic(birth, sizeof(birth)) &&
+        !strcmp(topic, birth)) {
+        pet_ha_refresh();
+    }
 }
 
 void pet_ha_on_connected(void)
 {
-    static bool subscribed;
-    char prefix[64], topic[80];
-    pet_get_string("ha_prefix", prefix, sizeof(prefix));
-    if (prefix[0] && !subscribed) {
-        subscribed = true;
-        snprintf(topic, sizeof(topic), "%s/status", prefix);
-        pet_mqtt_subscribe(topic, 0, on_birth, NULL);
-    }
+    // Not a lasting subscription, because the prefix is a setting.
+    char birth[80];
+    if (birth_topic(birth, sizeof(birth))) pet_mqtt_subscribe_now(birth, 0);
     pet_ha_refresh();
 }

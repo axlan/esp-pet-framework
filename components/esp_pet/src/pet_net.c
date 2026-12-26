@@ -1,5 +1,6 @@
 // WiFi, setup mode and mDNS. The only file besides pet_http.c that knows about
 // the esp_wifi_config library.
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_check.h"
@@ -20,6 +21,12 @@ static const char *TAG = "pet_net";
 // is considered stuck and is told to start again.
 #define BUSY_MAX_MS (3 * 60 * 1000)
 #define ARP_PERIOD_MS (30 * 1000)
+// The ARP cache still holds a silent gateway for up to 5 minutes, so most of
+// the time to a dead link has passed before the policy hears of it.
+#define ARP_LAG_S 240
+#define MAX_SCAN_RESULTS 20
+// Time for the library to start on a new network before judging the result.
+#define UNPROVEN_GRACE_MS 3000
 
 static const net_policy_cfg_t CFG = {
     .setup_delay_ms = CONFIG_PET_SETUP_DELAY_S * 1000,
@@ -29,7 +36,7 @@ static const net_policy_cfg_t CFG = {
     .client_pause_max_ms = CONFIG_PET_CLIENT_PAUSE_S * 1000,
     .setup_close_delay_ms = 10000,
     .setup_request_ms = 10 * 60 * 1000,
-    .dead_link_ms = CONFIG_PET_DEAD_LINK_S * 1000,
+    .dead_link_ms = (CONFIG_PET_DEAD_LINK_S - ARP_LAG_S) * 1000,
     .dead_link_max_ms = 60 * 60 * 1000,
 };
 
@@ -46,7 +53,12 @@ static struct {
     bool arp_sent;
     uint32_t arp_at;
     bool mdns;
-} s = {.gateway_ok = true};
+    bool routes_added;
+    portMUX_TYPE lock;       // guards the rest
+    char own[33];            // network being added by pet_net_add()
+    char unproven[33];       // network added over Improv that has not worked yet
+    uint32_t unproven_at;
+} s = {.gateway_ok = true, .lock = portMUX_INITIALIZER_UNLOCKED};
 
 bool pet_is_online(void) { return s.has_ip; }
 const char *pet_net_state(void) { return net_state_name(s.policy.state); }
@@ -67,6 +79,50 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     else return;
     pet_wake();
 }
+
+// The library saves a network from Improv before trying it. Remember it, so that
+// a mistyped one does not stay behind.
+static void on_network_added(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    const wifi_network_t *n = data;
+    portENTER_CRITICAL(&s.lock);
+    if (!strcmp(n->ssid, s.own)) {
+        s.own[0] = 0;
+    } else {
+        strlcpy(s.unproven, n->ssid, sizeof(s.unproven));
+        s.unproven_at = pet_now_ms();
+    }
+    portEXIT_CRITICAL(&s.lock);
+}
+
+static void check_unproven(void)
+{
+    char ssid[33];
+    portENTER_CRITICAL(&s.lock);
+    strlcpy(ssid, s.unproven, sizeof(ssid));
+    uint32_t age = pet_now_ms() - s.unproven_at;
+    portEXIT_CRITICAL(&s.lock);
+    if (!ssid[0] || age < UNPROVEN_GRACE_MS) return;
+    wifi_state_t state = wifi_cfg_get_state();
+    if (state == WIFI_STATE_CONNECTING) return;
+
+    wifi_ap_record_t ap;
+    // Being associated is enough: it proves the password.
+    bool works = state == WIFI_STATE_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+                 !strcmp((char *)ap.ssid, ssid);
+    portENTER_CRITICAL(&s.lock);
+    bool same = !strcmp(ssid, s.unproven);
+    if (same) s.unproven[0] = 0;
+    portEXIT_CRITICAL(&s.lock);
+    if (same && !works) {
+        ESP_LOGW(TAG, "could not join %s, forgetting it", ssid);
+        wifi_cfg_remove_network(ssid);
+    }
+}
+
+// The library's own API answers any web page that asks. Everything it offers is
+// available under /api/pet, which does not.
+static esp_err_t refuse(httpd_req_t *req, void *ctx) { return ESP_FAIL; }
 
 static bool page_asset(const char *path, wifi_cfg_webui_asset_t *out, void *ctx)
 {
@@ -119,6 +175,7 @@ esp_err_t pet_net_start(httpd_handle_t server)
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_LOST_IP, on_event, NULL);
     esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_event, NULL);
+    esp_event_handler_register(WIFI_CFG_EVENT, WIFI_CFG_EVENT_NETWORK_ADDED, on_network_added, NULL);
 
     wifi_cfg_webui_set_asset_provider(page_asset, NULL);
     wifi_cfg_config_t c = WIFI_CFG_DEFAULT_CONFIG();
@@ -131,6 +188,7 @@ esp_err_t pet_net_start(httpd_handle_t server)
     c.retry_interval_ms = 1000;
     c.http_post_prov_mode = WIFI_HTTP_FULL;
     c.http.httpd = server;
+    c.http.pre_request_hook = refuse;
     c.enable_ap = true;
     c.always_use_ap_defaults = true;
     strlcpy(c.default_ap.ssid, pet_id(), sizeof(c.default_ap.ssid));
@@ -186,6 +244,13 @@ void pet_net_tick(void)
 {
     if (!s.started) return;
     uint32_t now = pet_now_ms();
+    check_unproven();
+    if (s.has_ip && !s.routes_added) {
+        // The library adds its routes again on every connection and every time
+        // setup opens, and calls each refused duplicate an error.
+        s.routes_added = true;
+        esp_log_level_set("wifi_cfg_http", ESP_LOG_NONE);
+    }
     wifi_network_t net;
     size_t count = 0;
     wifi_cfg_list_networks(&net, 1, &count);
@@ -216,6 +281,8 @@ void pet_net_tick(void)
     if (act & NET_ACT_OPEN_SETUP) {
         ESP_LOGW(TAG, "opening setup access point %s", pet_id());
         wifi_cfg_start_provisioning();
+        s.routes_added = true;
+        esp_log_level_set("wifi_cfg_http", ESP_LOG_NONE);
     }
     if (act & NET_ACT_CLOSE_SETUP) {
         ESP_LOGI(TAG, "closing setup");
@@ -249,7 +316,15 @@ esp_err_t pet_net_add(const char *ssid, const char *password, int priority)
     wifi_network_t n = {.priority = priority < 0 ? 0 : priority > 255 ? 255 : priority};
     strlcpy(n.ssid, ssid, sizeof(n.ssid));
     strlcpy(n.password, password, sizeof(n.password));
+    portENTER_CRITICAL(&s.lock);
+    strlcpy(s.own, n.ssid, sizeof(s.own));
+    portEXIT_CRITICAL(&s.lock);
     esp_err_t err = wifi_cfg_add_network(&n);
+    if (err != ESP_OK) {
+        portENTER_CRITICAL(&s.lock);
+        s.own[0] = 0;  // no event will come
+        portEXIT_CRITICAL(&s.lock);
+    }
     if (err == ESP_ERR_INVALID_STATE) err = wifi_cfg_update_network(&n);
     if (err == ESP_OK && !s.has_ip) err = wifi_cfg_connect(n.ssid);
     return err;
@@ -278,6 +353,24 @@ void pet_net_list(cJSON *array)
         cJSON_AddNumberToObject(o, "priority", n[i].priority);
         cJSON_AddItemToArray(array, o);
     }
+}
+
+esp_err_t pet_net_scan(cJSON *array)
+{
+    wifi_scan_result_t *r = calloc(MAX_SCAN_RESULTS, sizeof(*r));
+    if (!r) return ESP_ERR_NO_MEM;
+    size_t count = 0;
+    esp_err_t err = wifi_cfg_scan(r, MAX_SCAN_RESULTS, &count);
+    for (size_t i = 0; err == ESP_OK && i < count; i++) {
+        if (!r[i].ssid[0]) continue;
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "ssid", r[i].ssid);
+        cJSON_AddNumberToObject(o, "rssi", r[i].rssi);
+        cJSON_AddBoolToObject(o, "open", r[i].auth == WIFI_AUTH_OPEN);
+        cJSON_AddItemToArray(array, o);
+    }
+    free(r);
+    return err;
 }
 
 int pet_net_rssi(void)

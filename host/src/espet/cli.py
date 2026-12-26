@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import signal
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -93,16 +94,8 @@ def run_command(name: str, command: str, args: dict[str, str], via: str = "auto"
     cfg = settings.load()
     with Broker(cfg.mqtt) as b:
         device = discover.pick(discover.over_mqtt(cfg), name)
-        # There is no schema to ask here, so read values as JSON where possible.
-        return b.cmd(device.id, command, {k: _guess(v) for k, v in args.items()})
-
-
-def _guess(text: str) -> Any:
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return text
-    return value if isinstance(value, (bool, int, float)) else text
+        # There is no schema to ask here. The device converts text to what it needs.
+        return b.cmd(device.id, command, args)
 
 
 def simple(name: str, command: str, done: str, args: dict[str, str] | None = None) -> None:
@@ -350,7 +343,8 @@ def ota(
 
     def one(d: discover.Found) -> dict:
         try:
-            i = Device(d.host).ota(img, force, status=lambda t: note(f"{d.id}: {t}"))
+            with Device(d.host) as dev:
+                i = dev.ota(img, force, status=lambda t: note(f"{d.id}: {t}"))
             return {"ok": True, "id": d.id, "version": i["version"]}
         except EspetError as e:
             return {"ok": False, "id": d.id, "error": str(e), "code": e.exit_code}
@@ -369,6 +363,7 @@ def release(
     url: Annotated[Optional[str], typer.Option(help="Where devices can download the image")] = None,
     serve: Annotated[bool, typer.Option("--serve", help="Host the image from this PC until interrupted")] = False,
     port: Annotated[int, typer.Option(help="Port for --serve")] = 8070,
+    host: Annotated[Optional[str], typer.Option(help="This PC's address for --serve, if the guess is wrong")] = None,
     withdraw: Annotated[bool, typer.Option("--withdraw", help="Remove the project's announcement")] = False,
 ) -> None:
     """Announce firmware over MQTT, for Home Assistant or `espet cmd ... update`."""
@@ -385,14 +380,18 @@ def release(
             emit(rel.announce(b, img.project, img, url), f"Announced {img.project} {img.version}")
             return
         with rel.Server(img, image.name, port, note) as server:
-            address = f"http://{rel.local_address(cfg.mqtt.host)}:{server.port}{server.path}"
-            emit(rel.announce(b, img.project, img, address), f"Announced {img.project} {img.version} at {address}")
-            sys.stdout.flush()
-            note("Serving. Press Ctrl-C to stop and withdraw the release.")
+            address = f"http://{host or rel.local_address(cfg.mqtt.host)}:{server.port}{server.path}"
+            # Being told to stop, by a service manager for example, also withdraws.
+            signal.signal(signal.SIGTERM, signal.default_int_handler)
             try:
+                emit(rel.announce(b, img.project, img, address), f"Announced {img.project} {img.version} at {address}")
+                sys.stdout.flush()
+                note("Serving. Press Ctrl-C to stop and withdraw the release.")
                 while True:
                     time.sleep(1)
             except KeyboardInterrupt:
+                pass
+            finally:
                 rel.withdraw(b, img.project)
 
 

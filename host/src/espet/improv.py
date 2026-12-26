@@ -79,12 +79,9 @@ class Improv:
     def __init__(self, port: str, baud: int = 115200):
         self.port = port
         try:
-            self.serial = serial.Serial(baudrate=baud, timeout=0.1, write_timeout=2)
-            self.serial.port = port
-            # On most boards these lines drive reset, so leave them released.
-            self.serial.dtr = False
-            self.serial.rts = False
-            self.serial.open()
+            # Leaves DTR and RTS both on, as the system sets them. Most boards reset
+            # when the two differ, which turning them off does for a moment.
+            self.serial = serial.Serial(port, baud, timeout=0.1, write_timeout=2)
         except (serial.SerialException, OSError) as e:
             raise NotFound(f"cannot open {port}: {e}") from e
         self.parser = Parser()

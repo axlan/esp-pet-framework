@@ -69,7 +69,7 @@ def mdns(seconds: float = 3, want: str | None = None) -> list[Found]:
 def _usb(port: str) -> Found | None:
     try:
         with improv.Improv(port) as dev:
-            i = dev.info()
+            i = dev.info(timeout=3.5)  # enough for a device that this restarted
         return Found(i.id or port, i.project, i.version, "setup", port=port)
     except EspetError:
         return None

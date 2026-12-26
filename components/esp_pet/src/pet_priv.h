@@ -11,7 +11,8 @@
 // core
 const pet_config_t *pet_cfg(void);
 const char *pet_version(void);
-uint32_t pet_now_ms(void);
+uint32_t pet_now_ms(void);               // wraps after 49 days
+uint32_t pet_uptime_s(void);
 void pet_wake(void);                     // run the supervisor now
 void pet_post(pet_event_t id, const void *data, size_t len);
 void pet_info_json(cJSON *out);
@@ -33,6 +34,7 @@ int pet_net_setup_clients(void);
 esp_err_t pet_net_add(const char *ssid, const char *password, int priority);
 esp_err_t pet_net_forget(const char *ssid);   // NULL: all
 void pet_net_list(cJSON *array);
+esp_err_t pet_net_scan(cJSON *array);         // takes a few seconds
 void pet_net_info(cJSON *out);
 esp_err_t pet_net_factory_reset(void);
 int pet_net_rssi(void);
@@ -51,7 +53,10 @@ void pet_config_schema(cJSON *out);
 esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len);
 
 // commands
-esp_err_t pet_cmd_run(const char *name, const cJSON *args, cJSON *result, char *err, size_t err_len);
+// Converts text arguments to their declared types in place.
+esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, size_t err_len);
+// For anything that came over the network. NULL if invalid or nested too deeply.
+cJSON *pet_parse_json(const char *text, size_t len);
 void pet_cmd_schema(cJSON *out);
 void pet_cmd_register_builtin(void);
 const char *pet_type_name(pet_type_t t);
@@ -61,11 +66,14 @@ void pet_mqtt_init(void);
 void pet_mqtt_tick(void);
 void pet_mqtt_reconfigure(void);
 bool pet_mqtt_configured(void);
+// Until the next disconnect. The caller runs again on every connect.
+void pet_mqtt_subscribe_now(const char *topic, int qos);
 esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool retain);
 void pet_mqtt_shutdown(void);            // announce offline before a restart
 
 // home assistant
 void pet_ha_on_connected(void);
+void pet_ha_on_message(const char *topic, const char *data, size_t len);
 void pet_ha_publish_update(void);
 void pet_ha_refresh(void);
 

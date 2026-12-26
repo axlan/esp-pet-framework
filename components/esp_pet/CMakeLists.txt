@@ -7,7 +7,7 @@ endif()
 idf_component_register(
     SRCS "src/pet_core.c" ${net} "src/pet_http.c" "src/pet_ota.c" "src/pet_mqtt.c"
          "src/pet_ha.c" "src/pet_cmd.c" "src/pet_config.c" "src/pet_health.c"
-         "src/policy/net_policy.c" "src/policy/boot_policy.c"
+         "src/policy/net_policy.c" "src/policy/boot_policy.c" "src/policy/json_depth.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES esp_event json

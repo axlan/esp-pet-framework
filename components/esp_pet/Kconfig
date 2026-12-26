@@ -36,6 +36,10 @@ menu "ESP Pet framework"
     config PET_DEAD_LINK_S
         int "Reassociate after the gateway and broker are silent this long, in seconds"
         default 300
+        range 300 86400
+        help
+            Approximate: a silent gateway is noticed only after up to 5 minutes,
+            so expect up to a minute more than this.
 
     config PET_CRASHES_TO_SAFE_MODE
         int "Crashes before safe mode"
@@ -54,6 +58,9 @@ menu "ESP Pet framework"
     config PET_SAFE_MODE_RETRY_S
         int "Leave safe mode to retry the app after this many seconds"
         default 600
+        help
+            Each retry that ends in safe mode again makes the next wait 4 times
+            longer, up to a day.
 
     config PET_CONFIRM_AFTER_S
         int "Confirm a new image after it is healthy for this many seconds"
