@@ -13,9 +13,9 @@ what makes it different:
 line tool and Python library.
 
 > **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
-> firmware in an emulator, which has no radio. On an ESP32 board, setup over USB
-> and retries with a missing network have been run. **Joining a real network and
-> reconnecting to it have not.** See [Testing](#testing).
+> firmware in an emulator. On an ESP32 board, setup, updates, crash recovery and
+> WiFi recovery have been run against a real access point. Real phones, the
+> button and other chips have not been tested. See [Testing](#testing).
 
 ## Quick start
 

@@ -9,6 +9,8 @@
 #include "esp_netif_net_stack.h"
 #include "esp_wifi.h"
 #include "esp_wifi_config.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
 #include "mdns.h"
@@ -24,7 +26,7 @@ static const char *TAG = "pet_net";
 // The ARP cache still holds a silent gateway for up to 5 minutes, so most of
 // the time to a dead link has passed before the policy hears of it.
 #define ARP_LAG_S 240
-#define MAX_SCAN_RESULTS 20
+#define MAX_SCAN_RESULTS 30
 // Time for the library to start on a new network before judging the result.
 #define UNPROVEN_GRACE_MS 3000
 
@@ -355,18 +357,37 @@ void pet_net_list(cJSON *array)
     }
 }
 
+// Not the library's scan: that stays away from the setup network's channel for so
+// long that phones on it give up. This one goes back there after every channel.
 esp_err_t pet_net_scan(cJSON *array)
 {
-    wifi_scan_result_t *r = calloc(MAX_SCAN_RESULTS, sizeof(*r));
-    if (!r) return ESP_ERR_NO_MEM;
-    size_t count = 0;
-    esp_err_t err = wifi_cfg_scan(r, MAX_SCAN_RESULTS, &count);
-    for (size_t i = 0; err == ESP_OK && i < count; i++) {
-        if (!r[i].ssid[0]) continue;
+    if (wifi_cfg_get_state() == WIFI_STATE_CONNECTING) {
+        wifi_cfg_disconnect();  // the driver refuses to do both. net_policy tries again
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    wifi_scan_config_t c = {
+        .scan_time = {.active = {.min = 120, .max = 150}, .passive = 150},
+        .home_chan_dwell_time = 150,
+        .max_scan_ap_num = MAX_SCAN_RESULTS,
+    };
+    esp_err_t err = esp_wifi_scan_start(&c, true);
+    if (err != ESP_OK) return err;
+    uint16_t count = MAX_SCAN_RESULTS;
+    wifi_ap_record_t *r = calloc(count, sizeof(*r));
+    if (!r) {
+        esp_wifi_clear_ap_list();
+        return ESP_ERR_NO_MEM;
+    }
+    err = esp_wifi_scan_get_ap_records(&count, r);  // strongest first
+    for (int i = 0; err == ESP_OK && i < count; i++) {
+        const char *ssid = (const char *)r[i].ssid;
+        bool skip = !ssid[0];
+        for (int j = 0; j < i && !skip; j++) skip = !strcmp(ssid, (const char *)r[j].ssid);
+        if (skip) continue;
         cJSON *o = cJSON_CreateObject();
-        cJSON_AddStringToObject(o, "ssid", r[i].ssid);
+        cJSON_AddStringToObject(o, "ssid", ssid);
         cJSON_AddNumberToObject(o, "rssi", r[i].rssi);
-        cJSON_AddBoolToObject(o, "open", r[i].auth == WIFI_AUTH_OPEN);
+        cJSON_AddBoolToObject(o, "open", r[i].authmode == WIFI_AUTH_OPEN);
         cJSON_AddItemToArray(array, o);
     }
     free(r);

@@ -3,11 +3,10 @@
 The emulator has no radio, so nothing here has an automated test. Use
 `examples/idf_basic`, and follow along with `idf.py monitor`.
 
-Already seen on an ESP32: setup over USB is offered at once, a network that does
-not exist is reported and forgotten, retries go on while setup is open, and
-opening the USB port does not restart the board.
-
-Do number 1 first. The design depends on it.
+Passed on an ESP32, with a PC's WiFi card as the access point: 1, 2 without Home
+Assistant, 4 for 1 and 4 minutes with the device powered, 5 with a PC as the phone, 9
+(0.3%), and stopping the broker from 6. Also a gateway that goes silent, and
+updates that crash, which roll back.
 
 1. **Retry while setup is open.** Set the device up, switch the router off, and
    wait for the setup network (3 minutes). Switch the router on. The device must
