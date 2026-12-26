@@ -1,0 +1,6 @@
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../components/esp_pet/partitions/pet_4mb.csv"
+
+# Required by the Arduino core.
+CONFIG_FREERTOS_HZ=1000
+# app_main() below starts Arduino itself, after esp_pet.
+CONFIG_AUTOSTART_ARDUINO=n

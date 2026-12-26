@@ -1,0 +1,190 @@
+# esp-pet-framework
+
+The parts every personal ESP32 project needs, so that a project only contains
+what makes it different:
+
+- WiFi setup from a PC or a phone, and recovery without a visit to the device
+- MQTT with Home Assistant discovery
+- Updates over the network that undo themselves if the new firmware is bad
+- Safe mode when the app keeps crashing
+- Typed settings and commands, available over HTTP, MQTT and the command line
+
+`components/esp_pet` is the ESP-IDF component. `host` is `espet`, a command
+line tool and Python library.
+
+> **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
+> firmware in an emulator. The emulator has no radio, so WiFi setup and WiFi
+> recovery **have not been run on a board yet**. See [Testing](#testing).
+
+## Quick start
+
+Needs Docker and [uv](https://docs.astral.sh/uv/). ESP-IDF 5.5 also works
+directly, with `idf.py` in place of `scripts/idf.sh`.
+
+```sh
+uv tool install ./host
+espet init                                     # save your WiFi and broker once
+
+scripts/idf.sh examples/idf_basic build
+PORT=/dev/ttyUSB0 scripts/idf.sh examples/idf_basic flash
+espet setup                                    # finds the device on USB
+espet find
+```
+
+After that, no cable:
+
+```sh
+espet ota examples/idf_basic/build/pet-basic.bin -d pet-basic
+```
+
+This waits, and tells you whether the device **confirmed** the firmware or
+**rolled back**.
+
+**From a phone:** join the WiFi network named after the device, such as
+`pet-basic-a1b2c3`, and use the page that opens. If none opens, go to
+`http://192.168.4.1/pet`. The same page is at `http://<device>/pet` later.
+
+## Your app
+
+```c
+#include "esp_pet.h"
+
+static const pet_setting_t LEVEL = {
+    .key = "level", .type = PET_INT, .help = "Brightness", .def = "50", .min = 0, .max = 100,
+};
+
+static void app_start(void) { /* create your tasks here */ }
+
+void app_main(void)
+{
+    pet_register_setting(&LEVEL);
+    pet_config_t cfg = PET_DEFAULTS("my-lamp", NULL);
+    cfg.app_start = app_start;
+    ESP_ERROR_CHECK(pet_start(&cfg));   // does not wait for the network
+}
+```
+
+`espet config set my-lamp level=80` now works, and so does the settings page.
+[`esp_pet.h`](components/esp_pet/include/esp_pet.h) documents commands, MQTT,
+Home Assistant entities and health checks.
+
+Copy the setup from an example: `sdkconfig.pet.defaults` and one of the
+partition tables are required.
+
+| Example | For |
+|---|---|
+| `examples/idf_basic` | ESP-IDF |
+| `examples/arduino_component` | Arduino code, with the Arduino core as an ESP-IDF component |
+| `examples/platformio_idf` | PlatformIO with `framework = espidf` |
+
+Two rules keep a device recoverable:
+
+1. **Call `pet_start()` early.** Safe mode cannot protect code that runs before it.
+2. **Register a health check** for each important task. Without one, a task
+   that is stuck but not crashing goes unnoticed.
+
+## What happens when things go wrong
+
+| Situation | Behaviour |
+|---|---|
+| New device | Opens its setup network at once |
+| Power returns before the router does | The app starts, and WiFi connects when it can |
+| WiFi gone for 3 minutes | Opens the setup network **and** keeps retrying every minute |
+| Router replaced | Add the new network from a phone or `espet setup`. Old ones are kept |
+| Internet down, or broker down | Keeps running and retrying. Never restarts for this |
+| Connected, but gateway and broker silent for 5 minutes | Reconnects WiFi |
+| New firmware crashes, hangs, or is not healthy within 5 minutes | Returns to the old firmware |
+| 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes |
+| 3 more crashes in safe mode | Returns to the previous firmware, if there is one |
+
+A device never erases your WiFi settings by itself. The times are Kconfig
+options under *ESP Pet framework*.
+
+Ways back, mildest first: `espet rollback`, `espet clear-app` (keeps WiFi and
+MQTT), `espet factory-reset`. `CONFIG_PET_BUTTON_GPIO` adds a button: hold 3 s
+to open setup, 10 s to erase everything.
+
+## `espet`
+
+| Command | Purpose |
+|---|---|
+| `find` | Devices seen by mDNS, MQTT, USB and WiFi scan |
+| `setup [--all]` | Connect new devices, over USB or their setup network |
+| `info [--tasks]` | Status, or CPU and stack use per task |
+| `config get / set / reset / schema` | Settings |
+| `cmd <device> [name] [key=value]` | Run a command, or list them |
+| `ota fw.bin -d <device>`, or `--all` | Update one device, or all of the project |
+| `release fw.bin --serve` | Offer an update through Home Assistant |
+| `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
+| `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
+
+- A device can be named by any unique part of its ID, or by address.
+- `--json` goes before the command: `espet --json find`.
+- Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
+- `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
+- `find` and `setup` without `--port` send a short query to **every** USB
+  serial port. Use `find --no-usb` if something else is attached.
+- Setup networks need NetworkManager (`nmcli`). USB does not.
+- `MQTT_HOSTNAME`, `MQTT_PORT`, `MQTT_USE_TLS`, `MQTT_USERNAME`,
+  `MQTT_PASSWORD`, `ESPET_WIFI_SSID` and `ESPET_WIFI_PASSWORD` override the
+  saved configuration.
+
+## Interfaces
+
+HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
+
+| Request | |
+|---|---|
+| `GET info`, `schema`, `config`, `coredump` | |
+| `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
+| `POST cmd/<name>` | JSON arguments |
+| `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |
+
+MQTT:
+
+| Topic | |
+|---|---|
+| `pet/<id>/status` | `online` or `offline`, retained |
+| `pet/<id>/info`, `state`, `update` | Retained JSON |
+| `pet/<id>/cmd/<name>` → `pet/<id>/resp` | JSON arguments. An optional `_id` is returned in the reply |
+| `pet/<project>/release` | `{"version", "url", "sha256"}`, retained |
+
+mDNS: `_esp-pet._tcp`.
+
+## Security
+
+There is **no login**. Use it only on a network you trust:
+
+- Anyone on your network can read settings other than secrets, run commands and
+  replace the firmware.
+- The setup network is open by default, and firmware can be replaced through it
+  too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
+- The WiFi library's own API (`/api/wifi/`) accepts requests from any web page
+  you visit while on the same network. `/api/pet/` does not.
+- MQTT passwords and WiFi keys are not encrypted in flash.
+
+## Limits
+
+- ESP-IDF 5.5 only. The WiFi library does not build on ESP-IDF 6.
+- 4 MB of flash or more.
+- Arduino IDE and PlatformIO's `framework = arduino` are not supported. Their
+  prebuilt libraries fix the settings that rollback depends on.
+- A confirmed firmware that crashes *before* `pet_start()` needs a USB cable.
+- An existing project needs one USB flash, for the partition table.
+- Flash writes during an update briefly stall both cores.
+
+## Testing
+
+```sh
+# Recovery rules, with a fake clock
+cmake -S tests/policy -B tests/policy/build && cmake --build tests/policy/build && ctest --test-dir tests/policy/build
+
+# Host tool, against a fake device
+uv run --project host pytest host/tests
+
+# Real firmware in QEMU, driven by the real host tool. Takes several minutes
+scripts/idf.sh tests/qemu/app build && uv run --project host pytest tests/qemu -n 3
+```
+
+[`tests/hardware/README.md`](tests/hardware/README.md) lists what still needs a
+board and a router.

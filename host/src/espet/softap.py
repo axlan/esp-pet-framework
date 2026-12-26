@@ -1,0 +1,66 @@
+"""Setup access points, through NetworkManager."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from .errors import EspetError, NotFound
+
+SSID = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}-[0-9a-f]{6}$")
+ADDRESS = "192.168.4.1"
+
+
+def available() -> bool:
+    return shutil.which("nmcli") is not None
+
+
+def _nmcli(*args: str, timeout: float = 45) -> str:
+    try:
+        r = subprocess.run(["nmcli", *args], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise EspetError("nmcli timed out") from e
+    if r.returncode:
+        raise EspetError(f"nmcli: {r.stderr.strip() or r.stdout.strip()}")
+    return r.stdout
+
+
+def _fields(line: str) -> list[str]:
+    """Splits nmcli -t output, where : inside a value is escaped."""
+    return [re.sub(r"\\(.)", r"\1", f) for f in re.split(r"(?<!\\):", line)]
+
+
+def scan() -> list[str]:
+    if not available():
+        return []
+    out = _nmcli("-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "yes")
+    return sorted({s for line in out.splitlines() if SSID.match(s := _fields(line)[0])})
+
+
+def _active_wifi() -> str | None:
+    for line in _nmcli("-t", "-f", "TYPE,UUID", "con", "show", "--active").splitlines():
+        kind, uuid = _fields(line)
+        if kind == "802-11-wireless":
+            return uuid
+    return None
+
+
+@contextmanager
+def joined(ssid: str, password: str = "") -> Iterator[str]:
+    """Joins a setup access point, and returns to the previous network after."""
+    if not available():
+        raise NotFound("this needs nmcli (NetworkManager)")
+    previous = _active_wifi()
+    try:
+        _nmcli("dev", "wifi", "connect", ssid, *(["password", password] if password else []))
+        yield ADDRESS
+    finally:
+        for args in (["con", "delete", "id", ssid], ["con", "up", "uuid", previous] if previous else None):
+            if args:
+                try:
+                    _nmcli(*args)
+                except EspetError:
+                    pass

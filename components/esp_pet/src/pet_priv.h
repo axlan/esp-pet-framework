@@ -1,0 +1,92 @@
+#pragma once
+
+#include "cJSON.h"
+#include "esp_err.h"
+#include "esp_http_server.h"
+#include "esp_pet.h"
+
+#define PET_API_VERSION 1
+#define PET_APP_NVS "app_nvs"
+
+// core
+const pet_config_t *pet_cfg(void);
+const char *pet_version(void);
+uint32_t pet_now_ms(void);
+void pet_wake(void);                     // run the supervisor now
+void pet_post(pet_event_t id, const void *data, size_t len);
+void pet_info_json(cJSON *out);
+esp_err_t pet_clear_coredump(void);
+void pet_restart_safe(uint32_t delay_ms);
+void pet_restart_app(uint32_t delay_ms);  // leaves safe mode
+esp_err_t pet_clear_app(void);
+esp_err_t pet_factory_reset(void);
+bool pet_image_pending(void);
+void pet_note_offline_ota(void);         // image arrived without WiFi
+
+// net
+esp_err_t pet_net_start(httpd_handle_t server);
+void pet_net_tick(void);
+const char *pet_net_state(void);
+void pet_net_request_setup(void);
+bool pet_net_setup_open(void);
+int pet_net_setup_clients(void);
+esp_err_t pet_net_add(const char *ssid, const char *password, int priority);
+esp_err_t pet_net_forget(const char *ssid);   // NULL: all
+void pet_net_list(cJSON *array);
+void pet_net_info(cJSON *out);
+esp_err_t pet_net_factory_reset(void);
+int pet_net_rssi(void);
+void pet_net_refresh_name(void);
+
+// http
+esp_err_t pet_http_start(void);
+extern const char pet_page_start[] asm("_binary_index_html_start");
+extern const char pet_page_end[] asm("_binary_index_html_end");
+
+// config
+esp_err_t pet_config_load(void);
+void pet_config_values(cJSON *out);
+void pet_config_schema(cJSON *out);
+// All-or-nothing. On failure, err explains why.
+esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len);
+
+// commands
+esp_err_t pet_cmd_run(const char *name, const cJSON *args, cJSON *result, char *err, size_t err_len);
+void pet_cmd_schema(cJSON *out);
+void pet_cmd_register_builtin(void);
+const char *pet_type_name(pet_type_t t);
+
+// mqtt
+void pet_mqtt_init(void);
+void pet_mqtt_tick(void);
+void pet_mqtt_reconfigure(void);
+bool pet_mqtt_configured(void);
+esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool retain);
+void pet_mqtt_shutdown(void);            // announce offline before a restart
+
+// home assistant
+void pet_ha_on_connected(void);
+void pet_ha_publish_update(void);
+void pet_ha_refresh(void);
+
+// ota
+typedef struct pet_ota_writer pet_ota_writer_t;
+esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool force, char *err, size_t err_len);
+esp_err_t pet_ota_write(pet_ota_writer_t *w, const void *data, size_t len, char *err, size_t err_len);
+// expected_sha: 64 hex digits of the hash appended to the image, or NULL.
+esp_err_t pet_ota_finish(pet_ota_writer_t *w, const char *expected_sha, char *err, size_t err_len);
+void pet_ota_abort(pet_ota_writer_t *w);
+void pet_ota_init(void);
+bool pet_ota_can_rollback(void);       // quick
+bool pet_ota_rollback_verified(void);  // slow, checks the whole image
+void pet_ota_rollback(void);           // returns only if it failed
+bool pet_ota_busy(void);
+int pet_ota_percent(void);               // -1 when idle
+esp_err_t pet_ota_pull(const char *url, const char *sha, char *err, size_t err_len);
+void pet_ota_set_release(const char *json, size_t len);
+void pet_ota_get_release(char *version, size_t vlen, char *url, size_t ulen, char *sha, size_t slen);
+void pet_ota_info(cJSON *out);
+
+// health
+bool pet_health_ok(const char **late);   // false: `late` missed its deadline
+bool pet_health_all_fed(void);           // every check has been fed at least once

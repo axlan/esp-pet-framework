@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Device setup</title>
+<style>
+:root{color-scheme:light dark;--b:#8886;--a:#2563eb}
+*{box-sizing:border-box}
+body{font:16px/1.45 system-ui,sans-serif;max-width:30rem;margin:0 auto;padding:1rem}
+h1{font-size:1.4rem;margin:.2rem 0}h2{font-size:1.1rem;margin:1.8rem 0 .5rem}
+label{display:block;margin:.8rem 0}small{display:block;opacity:.75}
+input:not([type=checkbox]){width:100%;font:inherit;padding:.6rem;border:1px solid var(--b);border-radius:.4rem;margin-top:.2rem}
+input[type=checkbox]{width:1.2rem;height:1.2rem;vertical-align:middle}
+button{font:inherit;padding:.6rem 1rem;border:1px solid var(--b);border-radius:.4rem;cursor:pointer}
+button.go{background:var(--a);color:#fff;border-color:var(--a)}
+button:disabled{opacity:.5}
+#nets button{display:flex;justify-content:space-between;width:100%;margin:.3rem 0;text-align:left}
+#msg{position:sticky;top:0;padding:.6rem;border-radius:.4rem;background:var(--a);color:#fff}
+#msg.bad{background:#b91c1c}[hidden]{display:none!important}
+</style></head><body>
+<div id="msg" role="status" hidden></div>
+<h1 id="name">Device</h1><div id="info">Loading…</div>
+<h2>WiFi</h2>
+<button id="scan">Find networks</button><div id="nets"></div>
+<form id="wifi">
+<label>Network name<input id="ssid" required maxlength="32" autocapitalize="off" autocorrect="off"></label>
+<label>Password<input id="pass" type="password" maxlength="63" autocomplete="off"></label>
+<button class="go">Save and connect</button></form>
+<form id="cfg" hidden><div id="fields"></div><button class="go">Save settings</button></form>
+<script>
+const $=i=>document.getElementById(i),H={'X-Pet':'1','Content-Type':'application/json'}
+function say(t,bad){$('msg').textContent=t;$('msg').className=bad?'bad':'';$('msg').hidden=!t}
+async function api(p,m,b){
+  const r=await fetch('/api/pet/'+p,m?{method:m,headers:H,body:JSON.stringify(b||{})}:{})
+  const j=await r.json();if(!r.ok)throw Error(j.error||r.status);return j}
+function el(t,p,...k){const e=Object.assign(document.createElement(t),p);e.append(...k);return e}
+async function info(){try{
+  const i=await api('info');$('name').textContent=document.title=i.name
+  $('info').textContent=`${i.project} ${i.version}, `+(i.wifi.connected?`connected to ${i.wifi.ssid} at ${i.wifi.ip}`:'not connected to WiFi')
+    +(i.mqtt.configured?`, MQTT ${i.mqtt.connected?'connected':'not connected'}`:'')+(i.safe_mode?'. SAFE MODE: the app is not running.':'')
+  return i}catch(e){}}
+$('scan').onclick=async()=>{const b=$('scan');b.disabled=true;b.textContent='Searching…'
+  try{const d=await(await fetch('/api/wifi/scan')).json();$('nets').replaceChildren(...d.networks.filter(n=>n.ssid).map(n=>
+    el('button',{type:'button',onclick(){$('ssid').value=n.ssid;$('pass').focus()}},n.ssid,el('span',{},n.rssi+' dBm'))))
+  }catch(e){say('Search failed. Try again.',1)}
+  b.disabled=false;b.textContent='Find networks'}
+$('wifi').onsubmit=async e=>{e.preventDefault();const s=$('ssid').value
+  try{await api('cmd/wifi-add','POST',{ssid:s,password:$('pass').value})
+    say(`Saved. Connecting to ${s}…`)
+    for(let k=0;k<20;k++){await new Promise(r=>setTimeout(r,1500));const i=await info()
+      if(i&&i.wifi.connected&&i.wifi.ssid==s)return say(`Connected. Address on your network: ${i.wifi.ip}`)}
+    say(`Not connected to ${s} yet. Check the password. The device keeps trying.`,1)
+  }catch(x){say(x.message,1)}}
+let F=[]
+async function cfg(){const[s,c]=await Promise.all([api('schema'),api('config')]);F=[];let g='';const out=[]
+  for(const d of s.settings){
+    if(d.group!=g){g=d.group;out.push(el('h2',{},g=='app'?'App settings':'Device and MQTT'))}
+    const v=d.secret?'':c[d.group][d.key],b=d.type=='bool',n=d.type=='int'||d.type=='float'
+    const i=el('input',{type:b?'checkbox':n?'number':d.secret?'password':'text',autocomplete:'off'})
+    if(b)i.checked=v;else i.value=v
+    if(n){i.step=d.type=='int'?1:'any';if('min'in d){i.min=d.min;i.max=d.max}}
+    if(d.secret&&c.secrets[d.key])i.placeholder='(unchanged)'
+    F.push({d,i,v});out.push(el('label',{},d.key+' ',i,el('small',{},d.help)))}
+  $('fields').replaceChildren(...out);$('cfg').hidden=false}
+$('cfg').onsubmit=async e=>{e.preventDefault();const p={}
+  for(const{d,i,v}of F){const n=d.type=='bool'?i.checked:d.type=='string'?i.value:Number(i.value);if(n!==v)p[d.key]=n}
+  if(!Object.keys(p).length)return say('Nothing changed.')
+  try{await api('config','PATCH',p);await cfg();say('Settings saved.')}catch(x){say(x.message,1)}}
+info();cfg().catch(e=>say(e.message,1))
+</script></body></html>

@@ -1,0 +1,5 @@
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../components/esp_pet/partitions/pet_4mb.csv"
+
+# For `espet info --tasks`. Costs a little CPU; leave out of finished projects.
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

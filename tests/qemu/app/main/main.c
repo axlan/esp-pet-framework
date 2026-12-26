@@ -1,0 +1,99 @@
+// App for tests/qemu. The harness patches the version in the image, and the
+// version selects how the app misbehaves, so one build covers every case.
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_app_desc.h"
+#include "esp_attr.h"
+#include "esp_pet.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "soc/timer_group_reg.h"
+
+// QEMU keeps an interrupt that is active during a restart active for ever, and
+// the next run then never gets past it. Real chips reset their peripherals. So
+// silence the two that are in use, just before every restart and panic.
+void __real_esp_restart_noos(void) __attribute__((noreturn));
+void IRAM_ATTR __attribute__((noreturn)) __wrap_esp_restart_noos(void)
+{
+    REG_WRITE(DR_REG_EMAC_BASE + 0, 0xa000);  // Ethernet: stop receiving,
+    REG_WRITE(DR_REG_EMAC_BASE + 4, 0x7f);    // acknowledge,
+    REG_WRITE(DR_REG_EMAC_BASE + 8, 0);       // mask
+    REG_CLR_BIT(TIMG_LACTCONFIG_REG(0), TIMG_LACT_ALARM_EN);
+    REG_WRITE(TIMG_INT_CLR_TIMERS_REG(0), TIMG_LACT_INT_CLR);
+    REG_CLR_BIT(TIMG_INT_ENA_TIMERS_REG(0), TIMG_LACT_INT_ENA);
+    __real_esp_restart_noos();
+}
+
+static atomic_bool s_stop;
+
+static const pet_setting_t LEVEL = {
+    .key = "level", .type = PET_INT, .help = "A number", .def = "7", .min = 0, .max = 100,
+};
+static const pet_setting_t LABEL = {.key = "label", .type = PET_STRING, .help = "Text", .def = "none"};
+static const pet_setting_t CRASH_AT_START = {
+    .key = "crash_at_start", .type = PET_BOOL, .help = "Crash when the app starts", .def = "false",
+};
+
+static esp_err_t echo(const cJSON *args, cJSON *result, void *ctx)
+{
+    cJSON_AddNumberToObject(result, "value", cJSON_GetObjectItem(args, "value")->valueint);
+    return ESP_OK;
+}
+static const pet_arg_t ECHO_ARGS[] = {{"value", PET_INT, "Any number", true}};
+static const pet_command_t ECHO = {
+    .name = "echo", .help = "Return the value", .args = ECHO_ARGS, .arg_count = 1, .handler = echo,
+};
+
+static void crash_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(200));  // lets the reply out
+    abort();
+}
+static esp_err_t crash(const cJSON *args, cJSON *result, void *ctx)
+{
+    return xTaskCreate(crash_task, "crash", 2048, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_FAIL;
+}
+static const pet_command_t CRASH = {.name = "crash", .help = "Crash now", .handler = crash, .in_safe_mode = true};
+
+static esp_err_t hang(const cJSON *args, cJSON *result, void *ctx)
+{
+    s_stop = true;
+    return ESP_OK;
+}
+static const pet_command_t HANG = {.name = "hang", .help = "Stop feeding", .handler = hang};
+
+static void app_task(void *arg)
+{
+    pet_health_t h = pet_health_register("app", 3000);
+    for (;;) {
+        if (!s_stop) pet_health_feed(h);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
+
+static void app_start(void)
+{
+    const char *version = esp_app_get_description()->version;
+    if (strstr(version, "panic") || pet_get_bool("crash_at_start")) abort();
+    if (strstr(version, "hang")) s_stop = true;
+    if (strstr(version, "mute")) {
+        pet_health_register("never fed", 3600000);
+        return;
+    }
+    xTaskCreate(app_task, "app", 3072, NULL, 5, NULL);
+}
+
+void app_main(void)
+{
+    pet_register_setting(&LEVEL);
+    pet_register_setting(&LABEL);
+    pet_register_setting(&CRASH_AT_START);
+    pet_register_command(&ECHO);
+    pet_register_command(&CRASH);
+    pet_register_command(&HANG);
+    pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
+    cfg.app_start = app_start;
+    ESP_ERROR_CHECK(pet_start(&cfg));
+}

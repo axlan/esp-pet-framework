@@ -1,0 +1,406 @@
+#include <ctype.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "esp_app_desc.h"
+#include "esp_check.h"
+#include "esp_core_dump.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_ota_ops.h"
+#include "esp_system.h"
+#include "esp_task_wdt.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs_flash.h"
+#include "pet_priv.h"
+#include "policy/boot_policy.h"
+
+#ifndef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
+#error "esp_pet needs CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y. Add sdkconfig.pet.defaults to SDKCONFIG_DEFAULTS."
+#endif
+
+static const char *TAG = "pet";
+ESP_EVENT_DEFINE_BASE(PET_EVENT);
+
+#define OFFLINE_OTA_MAGIC 0x4F46464Cu
+
+// Survive a reset but not power loss.
+static RTC_NOINIT_ATTR boot_record_t s_boot;
+static RTC_NOINIT_ATTR uint32_t s_offline_ota;
+
+static const boot_cfg_t BOOT_CFG = {
+    .crashes_to_safe = CONFIG_PET_CRASHES_TO_SAFE_MODE,
+    .safe_crashes_to_rollback = CONFIG_PET_SAFE_CRASHES_TO_ROLLBACK,
+};
+static const verify_cfg_t VERIFY_CFG = {
+    .confirm_after_ms = CONFIG_PET_CONFIRM_AFTER_S * 1000,
+    .give_up_after_ms = CONFIG_PET_CONFIRM_TIMEOUT_S * 1000,
+};
+
+static struct {
+    pet_config_t cfg;
+    char id[40];
+    bool started;
+    bool safe_mode;
+    bool pending_image;
+    bool offline_ota;
+    bool healthy_done;
+    bool http_ok;
+    bool coredump;
+    esp_reset_reason_t reset;
+    verify_policy_t verify;
+    TaskHandle_t task;
+    portMUX_TYPE lock;
+    bool restart_set;
+    uint32_t restart_from, restart_delay;
+} s = {.lock = portMUX_INITIALIZER_UNLOCKED};
+
+// The Arduino core confirms a new image before setup() runs unless this hook
+// says otherwise, which would defeat rollback. Harmless without Arduino.
+bool verifyRollbackLater(void);
+bool verifyRollbackLater(void) { return true; }
+
+esp_err_t pet_clear_coredump(void)
+{
+    s.coredump = false;
+    return esp_core_dump_image_erase();
+}
+
+const pet_config_t *pet_cfg(void) { return &s.cfg; }
+const char *pet_id(void) { return s.id; }
+bool pet_in_safe_mode(void) { return s.safe_mode; }
+bool pet_image_pending(void) { return s.pending_image; }
+uint32_t pet_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+const char *pet_version(void)
+{
+    return s.cfg.version ? s.cfg.version : esp_app_get_description()->version;
+}
+
+void pet_wake(void)
+{
+    if (s.task) xTaskNotifyGive(s.task);
+}
+
+void pet_post(pet_event_t id, const void *data, size_t len)
+{
+    esp_event_post(PET_EVENT, id, data, len, 0);
+}
+
+void pet_restart(uint32_t delay_ms)
+{
+    portENTER_CRITICAL(&s.lock);
+    if (!s.restart_set) {
+        s.restart_from = pet_now_ms();
+        s.restart_delay = delay_ms;
+        s.restart_set = true;
+    }
+    portEXIT_CRITICAL(&s.lock);
+    pet_wake();
+}
+
+void pet_restart_app(uint32_t delay_ms)
+{
+    // Someone asked for this, perhaps after fixing a setting, so leave safe mode.
+    if (s.safe_mode) boot_policy_retry_app(&s_boot, &BOOT_CFG);
+    pet_restart(delay_ms);
+}
+
+void pet_restart_safe(uint32_t delay_ms)
+{
+    boot_policy_request_safe(&s_boot);
+    pet_restart(delay_ms);
+}
+
+void pet_note_offline_ota(void) { s_offline_ota = OFFLINE_OTA_MAGIC; }
+
+static esp_err_t erase_partition(const char *name)
+{
+    nvs_flash_deinit_partition(name);
+    return nvs_flash_erase_partition(name);
+}
+
+esp_err_t pet_clear_app(void)
+{
+    ESP_LOGW(TAG, "erasing app settings");
+    esp_err_t err = erase_partition(PET_APP_NVS);
+    boot_policy_forget(&s_boot);
+    pet_restart(500);
+    return err;
+}
+
+esp_err_t pet_factory_reset(void)
+{
+    ESP_LOGW(TAG, "factory reset");
+    pet_net_factory_reset();
+    esp_err_t a = erase_partition(PET_APP_NVS);
+    esp_err_t b = erase_partition(NVS_DEFAULT_PART_NAME);
+    boot_policy_forget(&s_boot);
+    pet_restart(500);
+    return a != ESP_OK ? a : b;
+}
+
+static boot_reset_t classify(esp_reset_reason_t r)
+{
+    switch (r) {
+        case ESP_RST_POWERON:
+        case ESP_RST_EXT:
+        case ESP_RST_UNKNOWN:
+            return BOOT_RESET_POWER;
+        case ESP_RST_PANIC:
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:
+        case ESP_RST_CPU_LOCKUP:
+            return BOOT_RESET_CRASH;
+        case ESP_RST_SW:
+        case ESP_RST_USB:
+        case ESP_RST_JTAG:
+            return BOOT_RESET_REQUESTED;
+        default:
+            return BOOT_RESET_OTHER;
+    }
+}
+
+static const char *reset_name(esp_reset_reason_t r)
+{
+    switch (r) {
+        case ESP_RST_POWERON: return "power_on";
+        case ESP_RST_EXT: return "reset_pin";
+        case ESP_RST_SW: return "software";
+        case ESP_RST_PANIC: return "panic";
+        case ESP_RST_INT_WDT: return "interrupt_watchdog";
+        case ESP_RST_TASK_WDT: return "task_watchdog";
+        case ESP_RST_WDT: return "watchdog";
+        case ESP_RST_DEEPSLEEP: return "deep_sleep";
+        case ESP_RST_BROWNOUT: return "brownout";
+        case ESP_RST_USB: return "usb";
+        case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+        default: return "other";
+    }
+}
+
+static void do_restart(void)
+{
+    ESP_LOGW(TAG, "restarting");
+    pet_post(PET_EVENT_RESTARTING, NULL, 0);
+    pet_mqtt_shutdown();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_restart();
+}
+
+static void check_health(uint32_t now)
+{
+    const char *late = NULL;
+    bool ok = pet_health_ok(&late);
+    if (!ok) {
+        ESP_LOGE(TAG, "health check '%s' missed its deadline", late);
+        // In a pending image any reset already rolls back.
+        boot_policy_health_restart(&s_boot);
+        do_restart();
+    }
+
+    if (s.pending_image) {
+        // An image pushed over the setup AP cannot be asked to have WiFi.
+        bool net = pet_is_online() || (s.offline_ota && pet_net_setup_open());
+        switch (verify_policy_step(&s.verify, net && s.http_ok && pet_health_all_fed(), now,
+                                   &VERIFY_CFG)) {
+            case VERIFY_CONFIRM:
+                if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) {
+                    ESP_LOGI(TAG, "new image confirmed");
+                    s.pending_image = false;
+                    s_offline_ota = 0;
+                    pet_ha_publish_update();
+                }
+                break;
+            case VERIFY_ROLLBACK:
+                ESP_LOGE(TAG, "new image did not become healthy, rolling back");
+                pet_ota_rollback();
+                // Only returns if there is nothing to go back to.
+                s.pending_image = false;
+                break;
+            case VERIFY_WAIT:
+                break;
+        }
+    }
+
+    if (!s.healthy_done && now >= CONFIG_PET_HEALTHY_AFTER_S * 1000) {
+        s.healthy_done = true;
+        boot_policy_healthy(&s_boot);
+    }
+
+    if (s.safe_mode && now >= CONFIG_PET_SAFE_MODE_RETRY_S * 1000 && !pet_ota_busy() &&
+        !pet_net_setup_clients()) {
+        ESP_LOGW(TAG, "leaving safe mode to try the app again");
+        boot_policy_retry_app(&s_boot, &BOOT_CFG);
+        pet_restart(0);
+    }
+}
+
+#if CONFIG_PET_BUTTON_GPIO >= 0
+static void button_tick(uint32_t now)
+{
+    static bool down, fired;
+    static uint32_t since;
+    bool pressed = gpio_get_level(CONFIG_PET_BUTTON_GPIO) == 0;
+    if (pressed && !down) {
+        since = now;
+        fired = false;
+    }
+    if (pressed && !fired && now - since >= 10000) {
+        fired = true;
+        pet_factory_reset();
+    }
+    if (!pressed && down && !fired && now - since >= 3000) pet_net_request_setup();
+    down = pressed;
+}
+#endif
+
+static void pet_task(void *arg)
+{
+    esp_task_wdt_add(NULL);
+    for (;;) {
+        esp_task_wdt_reset();
+        uint32_t now = pet_now_ms();
+        pet_net_tick();
+        pet_mqtt_tick();
+        check_health(now);
+#if CONFIG_PET_BUTTON_GPIO >= 0
+        button_tick(now);
+#endif
+        portENTER_CRITICAL(&s.lock);
+        bool due = s.restart_set && pet_now_ms() - s.restart_from >= s.restart_delay;
+        bool soon = s.restart_set;
+        portEXIT_CRITICAL(&s.lock);
+        if (due) do_restart();
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(soon ? 100 : 1000));
+    }
+}
+
+static esp_err_t init_nvs(const char *part)
+{
+    esp_err_t err = nvs_flash_init_partition(part);
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        // Unreadable, so there is nothing left to preserve.
+        ESP_LOGE(TAG, "NVS partition %s is unusable (%s), erasing", part, esp_err_to_name(err));
+        ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase_partition(part));
+        err = nvs_flash_init_partition(part);
+    }
+    return err;
+}
+
+static bool project_ok(const char *p)
+{
+    if (!p || !*p || strlen(p) > 24 || *p == '-') return false;
+    for (; *p; p++) {
+        if (!islower((unsigned char)*p) && !isdigit((unsigned char)*p) && *p != '-') return false;
+    }
+    return true;
+}
+
+static void decide_boot_mode(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t st;
+    s.pending_image = esp_ota_get_state_partition(running, &st) == ESP_OK &&
+                      st == ESP_OTA_IMG_PENDING_VERIFY;
+    s.offline_ota = s_offline_ota == OFFLINE_OTA_MAGIC;
+    if (!s.pending_image) s_offline_ota = 0;
+
+    uint32_t image_id;
+    memcpy(&image_id, esp_app_get_description()->app_elf_sha256, sizeof(image_id));
+    s.reset = esp_reset_reason();
+    boot_mode_t mode = boot_policy_start(&s_boot, image_id, classify(s.reset),
+                                         pet_ota_can_rollback(), &BOOT_CFG);
+    if (mode == BOOT_ROLLBACK) {
+        ESP_LOGE(TAG, "crashing even in safe mode, going back to the previous image");
+        pet_ota_rollback();
+        mode = BOOT_SAFE;  // only reached if the rollback failed
+    }
+    s.safe_mode = mode == BOOT_SAFE;
+    if (s.safe_mode) ESP_LOGE(TAG, "SAFE MODE: the app will not be started");
+}
+
+esp_err_t pet_start(const pet_config_t *config)
+{
+    if (s.started) return ESP_ERR_INVALID_STATE;
+    if (!config || !project_ok(config->project)) {
+        ESP_LOGE(TAG, "project must be 1-24 characters from a-z, 0-9 and -");
+        return ESP_ERR_INVALID_ARG;
+    }
+    s.cfg = *config;
+    size_t dump_addr, dump_size;  // IDF has already verified the dump during startup
+    s.coredump = esp_core_dump_image_get(&dump_addr, &dump_size) == ESP_OK;
+    pet_ota_init();
+    decide_boot_mode();
+
+    uint8_t mac[6];
+    ESP_RETURN_ON_FALSE(esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK, ESP_FAIL, TAG, "no MAC");
+    snprintf(s.id, sizeof(s.id), "%s-%02x%02x%02x", s.cfg.project, mac[3], mac[4], mac[5]);
+    ESP_LOGI(TAG, "%s version %s, last reset: %s%s", s.id, pet_version(), reset_name(s.reset),
+             s.pending_image ? ", image not confirmed yet" : "");
+
+    ESP_ERROR_CHECK_WITHOUT_ABORT(init_nvs(NVS_DEFAULT_PART_NAME));
+    ESP_ERROR_CHECK_WITHOUT_ABORT(init_nvs(PET_APP_NVS));
+    esp_err_t err = esp_netif_init();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+    err = esp_event_loop_create_default();
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
+
+    pet_config_load();
+    pet_cmd_register_builtin();
+    pet_mqtt_init();
+
+    // From here on a failure is logged but does not stop the app. A new image
+    // without a working network or HTTP server is never confirmed.
+    err = pet_http_start();
+    s.http_ok = err == ESP_OK;
+    if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server: %s", esp_err_to_name(err));
+    err = pet_net_start(pet_http_server());
+    if (err != ESP_OK) ESP_LOGE(TAG, "WiFi: %s", esp_err_to_name(err));
+
+#if CONFIG_PET_BUTTON_GPIO >= 0
+    gpio_config_t io = {.pin_bit_mask = 1ULL << CONFIG_PET_BUTTON_GPIO,
+                        .mode = GPIO_MODE_INPUT,
+                        .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&io);
+#endif
+
+    verify_policy_init(&s.verify, pet_now_ms());
+    if (xTaskCreate(pet_task, "esp_pet", CONFIG_PET_TASK_STACK, NULL, CONFIG_PET_TASK_PRIORITY,
+                    &s.task) != pdPASS) {
+        return ESP_ERR_NO_MEM;
+    }
+    s.started = true;
+    if (!s.safe_mode && s.cfg.app_start) s.cfg.app_start();
+    return ESP_OK;
+}
+
+void pet_info_json(cJSON *out)
+{
+    char name[64];
+    pet_get_string("name", name, sizeof(name));
+    cJSON_AddNumberToObject(out, "api", PET_API_VERSION);
+    cJSON_AddStringToObject(out, "id", s.id);
+    cJSON_AddStringToObject(out, "name", name[0] ? name : s.id);
+    cJSON_AddStringToObject(out, "project", s.cfg.project);
+    cJSON_AddStringToObject(out, "version", pet_version());
+    cJSON_AddStringToObject(out, "chip", CONFIG_IDF_TARGET);
+    cJSON_AddStringToObject(out, "state", pet_net_state());
+    cJSON_AddBoolToObject(out, "safe_mode", s.safe_mode);
+    cJSON_AddBoolToObject(out, "setup_open", pet_net_setup_open());
+    cJSON_AddNumberToObject(out, "uptime_s", pet_now_ms() / 1000);
+    cJSON_AddStringToObject(out, "reset_reason", reset_name(s.reset));
+    cJSON_AddNumberToObject(out, "crashes", s_boot.crashes);
+    cJSON_AddBoolToObject(out, "coredump", s.coredump);
+    cJSON_AddNumberToObject(out, "heap_free", esp_get_free_heap_size());
+    cJSON_AddNumberToObject(out, "heap_min", esp_get_minimum_free_heap_size());
+    pet_net_info(cJSON_AddObjectToObject(out, "wifi"));
+    cJSON *mqtt = cJSON_AddObjectToObject(out, "mqtt");
+    cJSON_AddBoolToObject(mqtt, "configured", pet_mqtt_configured());
+    cJSON_AddBoolToObject(mqtt, "connected", pet_mqtt_connected());
+    pet_ota_info(cJSON_AddObjectToObject(out, "ota"));
+}

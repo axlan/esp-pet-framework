@@ -1,0 +1,474 @@
+"""The `espet` command."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Annotated, Any, Optional
+
+import typer
+
+from . import discover, release as rel, settings, setup as prov, softap
+from .broker import Broker
+from .device import Device
+from .errors import EspetError, NoAnswer, NotFound
+from .image import Image
+
+app = typer.Typer(no_args_is_help=True, help="Set up, configure and update esp_pet devices.", pretty_exceptions_enable=False)
+config_app = typer.Typer(no_args_is_help=True, help="Read and change device settings.")
+wifi_app = typer.Typer(no_args_is_help=True, help="Manage a device's saved networks.")
+app.add_typer(config_app, name="config")
+app.add_typer(wifi_app, name="wifi")
+
+DeviceArg = Annotated[str, typer.Argument(help="Device ID, a unique part of it, or an address")]
+YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")]
+
+
+class Out:
+    json = False
+
+
+def emit(data: Any, text: str = "") -> None:
+    """The result: JSON or text, on stdout."""
+    print(json.dumps(data) if Out.json else text)
+
+
+def note(text: str) -> None:
+    """Progress, on stderr so that it never mixes with the result."""
+    print(text, file=sys.stderr)
+
+
+@app.callback()
+def main_options(json_: Annotated[bool, typer.Option("--json", help="Print results as JSON")] = False) -> None:
+    Out.json = json_
+
+
+def table(rows: list[list[str]]) -> str:
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip() for r in rows)
+
+
+def parse_pairs(pairs: list[str]) -> dict[str, str]:
+    out = {}
+    for p in pairs:
+        key, sep, value = p.partition("=")
+        if not sep or not key:
+            raise EspetError(f"'{p}' is not key=value")
+        out[key] = value
+    return out
+
+
+def typed(kind: str, name: str, text: str) -> Any:
+    try:
+        if kind == "bool":
+            return {"true": True, "1": True, "on": True, "false": False, "0": False, "off": False}[text.lower()]
+        return {"int": int, "float": float, "string": str}[kind](text)
+    except (KeyError, ValueError):
+        raise EspetError(f"{name}: '{text}' is not a {kind}") from None
+
+
+def connect(name: str) -> Device:
+    return Device(discover.resolve(name).host)
+
+
+def run_command(name: str, command: str, args: dict[str, str], via: str = "auto") -> dict:
+    """HTTP first, then MQTT for a device this PC cannot reach directly."""
+    if via != "mqtt":
+        try:
+            dev = connect(name)
+            types = {}
+            if args:
+                known = {c["name"]: c for c in dev.schema()["commands"]}
+                types = {a["name"]: a["type"] for a in known.get(command, {"args": []})["args"]}
+            return dev.cmd(command, {k: typed(types.get(k, "string"), k, v) for k, v in args.items()})
+        except NoAnswer:
+            raise  # it may have run already, so do not send it a second time
+        except NotFound:
+            if via == "http" or not settings.load().mqtt.host or discover.looks_like_host(name):
+                raise
+            note("Not reachable over HTTP, trying MQTT.")
+    cfg = settings.load()
+    with Broker(cfg.mqtt) as b:
+        device = discover.pick(discover.over_mqtt(cfg), name)
+        # There is no schema to ask here, so read values as JSON where possible.
+        return b.cmd(device.id, command, {k: _guess(v) for k, v in args.items()})
+
+
+def _guess(text: str) -> Any:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return text
+    return value if isinstance(value, (bool, int, float)) else text
+
+
+def simple(name: str, command: str, done: str, args: dict[str, str] | None = None) -> None:
+    result = run_command(name, command, args or {})
+    emit({"ok": True, "result": result}, done)
+
+
+def confirm(question: str, yes: bool) -> None:
+    if not yes:
+        typer.confirm(question, abort=True, err=True)
+
+
+# ------------------------------------------------------------------ commands
+
+
+@app.command()
+def init() -> None:
+    """Save this network's WiFi and broker, for setting up devices."""
+    s = settings.load()
+    s.wifi.ssid = typer.prompt("WiFi network", default=s.wifi.ssid or None)
+    s.wifi.password = typer.prompt("WiFi password", hide_input=True, default=s.wifi.password, show_default=False)
+    s.mqtt.host = typer.prompt("MQTT broker (empty for none)", default=s.mqtt.host)
+    if s.mqtt.host:
+        s.mqtt.tls = typer.confirm("Use TLS?", default=s.mqtt.tls)
+        s.mqtt.port = typer.prompt("MQTT port (0: standard)", default=s.mqtt.port, type=int)
+        s.mqtt.user = typer.prompt("MQTT user (empty for none)", default=s.mqtt.user)
+        if s.mqtt.user:
+            s.mqtt.password = typer.prompt("MQTT password", hide_input=True, default=s.mqtt.password, show_default=False)
+    p = settings.save(s)
+    emit({"path": str(p)}, f"Saved to {p}")
+
+
+@app.command()
+def find(
+    timeout: Annotated[float, typer.Option(help="Seconds to listen for mDNS")] = 3,
+    usb: Annotated[bool, typer.Option(help="Also ask devices on USB ports")] = True,
+) -> None:
+    """List devices on the network, the broker, USB, and in setup mode."""
+    devices, problems = discover.find(settings.load(), timeout, usb)
+    for p in problems:
+        note(f"warning: {p}")
+    if not softap.available():
+        note("note: nmcli is not installed, so setup access points are not listed")
+    rows = [["ID", "VERSION", "STATE", "ADDRESS", "MQTT", "SETUP"]]
+    for d in devices:
+        mqtt = {None: "-", True: "online", False: "offline"}[d.mqtt]
+        rows.append([d.id, d.version or "-", d.state or "-", d.host or "-", mqtt, d.port or ("access point" if d.setup_ap else "-")])
+    emit([d.as_dict() for d in devices], table(rows) if devices else "No devices found.")
+
+
+@app.command()
+def setup(
+    port: Annotated[Optional[str], typer.Option(help="Serial port of the device")] = None,
+    ap: Annotated[Optional[str], typer.Option(help="Setup access point of the device")] = None,
+    all_: Annotated[bool, typer.Option("--all", help="Set up every device that needs it")] = False,
+    ssid: Annotated[Optional[str], typer.Option(help="WiFi network to join")] = None,
+    password: Annotated[Optional[str], typer.Option(help="WiFi password", envvar="ESPET_WIFI_PASSWORD")] = None,
+    ap_password: Annotated[str, typer.Option(help="Password of the setup access point")] = "",
+    name: Annotated[Optional[str], typer.Option(help="Friendly name")] = None,
+    set_: Annotated[Optional[list[str]], typer.Option("--set", help="Setting, as key=value. Repeatable")] = None,
+) -> None:
+    """Connect new devices to WiFi and MQTT.
+
+    Without --port or --ap, looks on USB first, then for access points.
+    """
+    cfg = settings.load()
+    if ssid is not None:
+        if ssid != cfg.wifi.ssid:
+            cfg.wifi.password = ""  # belongs to the other network
+        cfg.wifi.ssid = ssid
+    if password is not None:
+        cfg.wifi.password = password
+    extra: dict[str, Any] = dict(parse_pairs(set_ or []))
+    if name:
+        extra["name"] = name
+    if sum(map(bool, (port, ap, all_))) > 1:
+        raise EspetError("use only one of --port, --ap and --all")
+    if all_ and name:
+        raise EspetError("--name would give every device the same name")
+
+    if port:
+        targets = [("usb", port)]
+    elif ap:
+        targets = [("ap", ap)]
+    else:
+        note("Looking for devices that need setup")
+        usb = discover.usb()
+        seen = {d.id for d in usb}
+        aps = [d for d in discover.access_points() if d.id not in seen] if all_ or not usb else []
+        targets = [("usb", d.port) for d in usb] + [("ap", d.id) for d in aps]
+        if not targets:
+            hint = "" if softap.available() else (
+                " This PC cannot scan for setup access points (nmcli is not installed)."
+                " To use a phone, join the WiFi network named <project>-<6 digits> and follow the page that opens."
+            )
+            raise NotFound("no device in setup mode found on USB or WiFi." + hint)
+        if len(targets) > 1 and not all_:
+            raise EspetError(f"found several devices, choose one or use --all: {', '.join(t for _, t in targets)}")
+
+    results, failed = [], None
+    for kind, target in targets:
+        try:
+            if kind == "usb":
+                r = prov.over_usb(target, cfg, extra, note)
+            else:
+                r = prov.over_ap(target, cfg, extra, ap_password, note)
+            results.append({"ok": r.mqtt is not False, "id": r.id, "host": r.host, "mqtt": r.mqtt})
+        except EspetError as e:
+            failed = e
+            results.append({"ok": False, "target": target, "error": str(e)})
+    if failed and len(targets) == 1:
+        raise failed
+    lines = []
+    for r in results:
+        if "error" in r:
+            lines.append(f"{r['target']}: failed: {r['error']}")
+        else:
+            state = {True: ", MQTT connected", False: ", but MQTT did NOT connect", None: ""}[r["mqtt"]]
+            lines.append(f"{r['id']} is online at {r['host']}{state}")
+    emit(results, "\n".join(lines))
+    if not all(r["ok"] for r in results):
+        raise typer.Exit(1)
+
+
+@app.command()
+def info(
+    device: DeviceArg,
+    tasks: Annotated[bool, typer.Option("--tasks", help="Measure CPU use per task")] = False,
+    seconds: Annotated[float, typer.Option(help="How long to measure")] = 5,
+) -> None:
+    """Show a device's status."""
+    dev = connect(device)
+    if not tasks:
+        i = dev.info()
+        flat = [[k, str(v)] for k, v in i.items() if not isinstance(v, dict)]
+        flat += [[f"{k}.{k2}", str(v2)] for k, v in i.items() if isinstance(v, dict) for k2, v2 in v.items()]
+        emit(i, table(flat))
+        return
+    a = dev.cmd("tasks")
+    if "total" not in a:
+        raise EspetError("the firmware needs CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y")
+    time.sleep(seconds)
+    b = dev.cmd("tasks")
+    span = (b["total"] - a["total"]) % 2**32 or 1  # 32-bit microseconds
+    start = {t["name"]: t["runtime"] for t in a["tasks"]}
+    out = [
+        {**t, "cpu_percent": round(100 * ((t["runtime"] - start.get(t["name"], 0)) % 2**32) / span, 2)}
+        for t in b["tasks"]
+    ]
+    out.sort(key=lambda t: -t["cpu_percent"])
+    rows = [["TASK", "PRIORITY", "STACK FREE", "CPU %"]]
+    rows += [[t["name"], str(t["priority"]), str(t["stack_free"]), f"{t['cpu_percent']:.2f}"] for t in out]
+    emit(out, table(rows) + "\nCPU is a percentage of one core.")
+
+
+@config_app.command("get")
+def config_get(device: DeviceArg, key: Annotated[Optional[str], typer.Argument()] = None) -> None:
+    """Show settings. Secrets show only whether they are set."""
+    c = connect(device).config()
+    values = {**c["framework"], **c["app"]}
+    if key:
+        if key in c["secrets"]:
+            raise EspetError(f"{key} is secret and cannot be read")
+        if key not in values:
+            raise EspetError(f"no setting named {key}")
+        emit(values[key], str(values[key]))
+        return
+    rows = [[k, json.dumps(v)] for k, v in values.items()]
+    rows += [[k, "(secret, set)" if v else "(secret, not set)"] for k, v in c["secrets"].items()]
+    emit(c, table(rows))
+
+
+@config_app.command("set")
+def config_set(device: DeviceArg, values: Annotated[list[str], typer.Argument(help="key=value ...")]) -> None:
+    """Change settings. All of them are applied, or none."""
+    c = connect(device).set_config(parse_pairs(values))
+    emit(c, "Saved.")
+
+
+@config_app.command("reset")
+def config_reset(device: DeviceArg, keys: Annotated[list[str], typer.Argument()]) -> None:
+    """Return settings to their defaults."""
+    emit(connect(device).set_config(dict.fromkeys(keys)), "Reset.")
+
+
+@config_app.command("schema")
+def config_schema(device: DeviceArg) -> None:
+    """Describe every setting."""
+    s = connect(device).schema()["settings"]
+    emit(s, table([["KEY", "TYPE", "DEFAULT", "HELP"]] + [[d["key"], d["type"], json.dumps(d.get("default", "-")), d["help"]] for d in s]))
+
+
+@app.command()
+def cmd(
+    device: DeviceArg,
+    command: Annotated[Optional[str], typer.Argument(help="Leave out to list commands")] = None,
+    args: Annotated[Optional[list[str]], typer.Argument(help="name=value ...")] = None,
+    via: Annotated[str, typer.Option(help="auto, http or mqtt")] = "auto",
+) -> None:
+    """Run a command on a device."""
+    if via not in ("auto", "http", "mqtt"):
+        raise EspetError("--via must be auto, http or mqtt")
+    if not command:
+        commands = connect(device).schema()["commands"]
+        rows = [["COMMAND", "ARGUMENTS", "HELP"]]
+        for c in commands:
+            names = [f"{a['name']}={a['type']}" for a in c["args"]]
+            rows.append([c["name"], " ".join(n if a["required"] else f"[{n}]" for n, a in zip(names, c["args"])), c["help"]])
+        emit(commands, table(rows))
+        return
+    result = run_command(device, command, parse_pairs(args or []), via)
+    emit(result, json.dumps(result, indent=2) if result else "OK")
+
+
+@app.command()
+def ota(
+    image: Annotated[Path, typer.Argument(help="Application .bin file", exists=True, dir_okay=False)],
+    device: Annotated[Optional[str], typer.Option("--device", "-d", help="Device ID, part of it, or address")] = None,
+    all_: Annotated[bool, typer.Option("--all", help="Every device of the image's project")] = False,
+    force: Annotated[bool, typer.Option("--force", help="Allow an image from another project")] = False,
+) -> None:
+    """Install firmware, and wait until the device confirms or rejects it."""
+    img = Image.load(image)
+    if bool(device) == all_:
+        raise EspetError("use either --device or --all")
+    if device:
+        dev = connect(device)
+        shown = -1
+
+        def progress(done: int, total: int) -> None:
+            nonlocal shown
+            step = done * 100 // total
+            if step // 10 > shown // 10:
+                shown = step
+                note(f"  {step}%")
+
+        note(f"Installing {img.project} {img.version} on {device}")
+        i = dev.ota(img, force, progress, note)
+        emit({"ok": True, "id": i["id"], "version": i["version"]}, f"{i['id']} confirmed {i['version']}")
+        return
+
+    targets = [d for d in discover.mdns(3) if d.project == img.project]
+    if not targets:
+        raise NotFound(f"no {img.project} devices found")
+
+    def one(d: discover.Found) -> dict:
+        try:
+            i = Device(d.host).ota(img, force, status=lambda t: note(f"{d.id}: {t}"))
+            return {"ok": True, "id": d.id, "version": i["version"]}
+        except EspetError as e:
+            return {"ok": False, "id": d.id, "error": str(e), "code": e.exit_code}
+
+    note(f"Installing {img.version} on {', '.join(d.id for d in targets)}")
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(one, targets))
+    emit(results, "\n".join(f"{r['id']}: " + (f"confirmed {r['version']}" if r["ok"] else f"FAILED: {r['error']}") for r in results))
+    if codes := [r["code"] for r in results if not r["ok"]]:
+        raise typer.Exit(max(codes))
+
+
+@app.command()
+def release(
+    image: Annotated[Path, typer.Argument(help="Application .bin file", exists=True, dir_okay=False)],
+    url: Annotated[Optional[str], typer.Option(help="Where devices can download the image")] = None,
+    serve: Annotated[bool, typer.Option("--serve", help="Host the image from this PC until interrupted")] = False,
+    port: Annotated[int, typer.Option(help="Port for --serve")] = 8070,
+    withdraw: Annotated[bool, typer.Option("--withdraw", help="Remove the project's announcement")] = False,
+) -> None:
+    """Announce firmware over MQTT, for Home Assistant or `espet cmd ... update`."""
+    img = Image.load(image)
+    cfg = settings.load()
+    with Broker(cfg.mqtt) as b:
+        if withdraw:
+            rel.withdraw(b, img.project)
+            emit({"ok": True}, f"Withdrew the {img.project} release")
+            return
+        if bool(url) == serve:
+            raise EspetError("use either --url or --serve")
+        if url:
+            emit(rel.announce(b, img.project, img, url), f"Announced {img.project} {img.version}")
+            return
+        with rel.Server(img, image.name, port, note) as server:
+            address = f"http://{rel.local_address(cfg.mqtt.host)}:{server.port}{server.path}"
+            emit(rel.announce(b, img.project, img, address), f"Announced {img.project} {img.version} at {address}")
+            sys.stdout.flush()
+            note("Serving. Press Ctrl-C to stop and withdraw the release.")
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                rel.withdraw(b, img.project)
+
+
+@app.command()
+def coredump(device: DeviceArg, output: Annotated[Path, typer.Argument()] = Path("coredump.elf.bin")) -> None:
+    """Download the core dump of the last crash."""
+    data = connect(device).coredump()
+    output.write_bytes(data)
+    emit({"path": str(output), "bytes": len(data)}, f"Wrote {len(data)} bytes to {output}")
+
+
+@app.command()
+def reboot(device: DeviceArg) -> None:
+    """Restart a device."""
+    simple(device, "reboot", "Restarting.")
+
+
+@app.command()
+def rollback(device: DeviceArg, yes: YesOpt = False) -> None:
+    """Return to the previous firmware."""
+    confirm(f"Return {device} to its previous firmware?", yes)
+    simple(device, "rollback", "Restarting into the previous firmware.")
+
+
+@app.command("clear-app")
+def clear_app(device: DeviceArg, yes: YesOpt = False) -> None:
+    """Erase app settings. Keeps WiFi and MQTT."""
+    confirm(f"Erase the app settings of {device}?", yes)
+    simple(device, "clear-app", "App settings erased. Restarting.")
+
+
+@app.command("factory-reset")
+def factory_reset(device: DeviceArg, yes: YesOpt = False) -> None:
+    """Erase everything, including WiFi."""
+    confirm(f"Erase everything on {device}? It will need to be set up again.", yes)
+    simple(device, "factory-reset", "Erased. The device restarts in setup mode.")
+
+
+@wifi_app.command("list")
+def wifi_list(device: DeviceArg) -> None:
+    """List saved networks."""
+    nets = run_command(device, "wifi-list", {})["networks"]
+    emit(nets, table([["SSID", "PRIORITY"]] + [[n["ssid"], str(n["priority"])] for n in nets]))
+
+
+@wifi_app.command("add")
+def wifi_add(
+    device: DeviceArg,
+    ssid: str,
+    password: Annotated[str, typer.Option(prompt=True, hide_input=True, help="Empty for an open network")],
+    priority: Annotated[int, typer.Option(min=0, max=255, help="Higher is tried first")] = 10,
+) -> None:
+    """Save another network, for example before replacing a router."""
+    simple(device, "wifi-add", f"Saved {ssid}.", {"ssid": ssid, "password": password, "priority": str(priority)})
+
+
+@wifi_app.command("forget")
+def wifi_forget(
+    device: DeviceArg, ssid: Annotated[Optional[str], typer.Argument(help="Leave out for all")] = None, yes: YesOpt = False
+) -> None:
+    """Remove saved networks."""
+    if not ssid:
+        confirm(f"Remove every network from {device}? It will need to be set up again.", yes)
+    simple(device, "wifi-forget", "Removed.", {"ssid": ssid} if ssid else {})
+
+
+def main() -> None:
+    try:
+        app()
+    except EspetError as e:
+        if Out.json:
+            print(json.dumps({"ok": False, "error": str(e)}))
+        else:
+            print(f"error: {e}", file=sys.stderr)
+        sys.exit(e.exit_code)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,30 @@
+# Settings esp_pet depends on. List this file in SDKCONFIG_DEFAULTS, before the
+# project's own sdkconfig.defaults.
+
+# A new image runs once. It is rolled back unless esp_pet confirms it.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# A hung task restarts the device. 15 s leaves room for a slow MQTT write.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
+
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
+CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
+
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Setup portal with esp_pet's own page, plus Improv over USB.
+CONFIG_WIFI_CFG_ENABLE_SOFTAP=y
+CONFIG_WIFI_CFG_ENABLE_WEBUI=y
+CONFIG_WIFI_CFG_WEBUI_SOURCE_APPLICATION=y
+CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
+
+# Phones send long headers to captive portals.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# HTTP (5+3), MQTT, mDNS, captive DNS and downloads, plus room for the app.
+CONFIG_LWIP_MAX_SOCKETS=16
+
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y

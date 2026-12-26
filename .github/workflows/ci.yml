@@ -1,0 +1,37 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S tests/policy -B tests/policy/build && cmake --build tests/policy/build && ctest --test-dir tests/policy/build --output-on-failure
+
+  host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run --project host pytest host/tests
+
+  firmware:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [idf_basic, arduino_component]
+        target: [esp32, esp32s3, esp32c3]
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/idf.sh examples/${{ matrix.example }} -DIDF_TARGET=${{ matrix.target }} build
+      - run: scripts/check_size.sh examples/${{ matrix.example }}
+
+  emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: scripts/idf.sh tests/qemu/app build
+      - run: uv run --project host pytest tests/qemu -n 3

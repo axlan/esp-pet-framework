@@ -1,0 +1,8 @@
+version: "0.1.0"
+description: WiFi setup and recovery, MQTT, OTA and crash recovery for personal ESP32 projects
+dependencies:
+  # esp_wifi_config 0.5.1 does not build on ESP-IDF 6: it requires the `json`
+  # and `wifi_provisioning` components, which 6.0 removed.
+  idf: ">=5.5,<6.0"
+  thorrak/esp_wifi_config: "0.5.1"
+  espressif/mdns: "^1.8.0"

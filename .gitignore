@@ -1,0 +1,13 @@
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+.pio/
+.ruff_cache/
+sdkconfig.usb
+sdkconfig.ota
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

@@ -1,0 +1,174 @@
+import json
+import os
+import stat
+import sys
+
+import pytest
+from fake import FakeDevice
+
+from espet import cli, device, discover, settings, setup, softap
+from espet.discover import Found
+from espet.errors import EspetError, NotFound
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch, tmp_path):
+    for v in settings.ENV:
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("ESPET_CONFIG", str(tmp_path / "c" / "config.toml"))
+
+
+@pytest.fixture
+def dev():
+    d = FakeDevice()
+    yield d
+    d.close()
+
+
+def run(monkeypatch, capsys, *args):
+    monkeypatch.setattr(sys, "argv", ["espet", *args])
+    try:
+        cli.main()
+        code = 0
+    except SystemExit as e:
+        code = e.code or 0
+    out = capsys.readouterr()
+    return code, out.out, out.err
+
+
+def test_info_config_and_cmd(monkeypatch, capsys, dev):
+    code, out, _ = run(monkeypatch, capsys, "--json", "info", dev.host)
+    assert code == 0 and json.loads(out)["id"] == dev.id
+    assert "mqtt.connected" in run(monkeypatch, capsys, "info", dev.host)[1]
+    assert run(monkeypatch, capsys, "config", "set", dev.host, "level=5=5")[0] == 0
+    assert run(monkeypatch, capsys, "config", "get", dev.host, "level")[1].strip() == "5=5"
+    assert run(monkeypatch, capsys, "config", "reset", dev.host, "level")[0] == 0
+    assert dev.requests[-1] == ("PATCH", "config", {"level": None})
+    assert json.loads(run(monkeypatch, capsys, "--json", "cmd", dev.host, "echo", "value=4")[1]) == {"value": 4}
+    assert "value=int" in run(monkeypatch, capsys, "cmd", dev.host)[1]
+
+
+def test_failures_have_exit_codes(monkeypatch, capsys, dev):
+    code, _, err = run(monkeypatch, capsys, "config", "set", dev.host, "bad=1")
+    assert code == 1 and "unknown setting" in err
+    assert run(monkeypatch, capsys, "cmd", dev.host, "echo", "value=x")[0] == 1
+    assert run(monkeypatch, capsys, "config", "get", dev.host, "mqtt_pass")[0] == 1
+    code, out, _ = run(monkeypatch, capsys, "--json", "info", "127.0.0.1:1")
+    assert code == 3 and json.loads(out)["ok"] is False
+
+
+def test_dangerous_commands_ask_first(monkeypatch, capsys, dev):
+    monkeypatch.setattr("sys.stdin", open(os.devnull))
+    assert run(monkeypatch, capsys, "factory-reset", dev.host)[0] != 0
+    assert dev.requests == []
+
+
+def test_a_command_that_may_have_run_is_not_sent_again(monkeypatch, capsys, dev):
+    monkeypatch.setenv("MQTT_HOSTNAME", "127.0.0.1")
+    monkeypatch.setattr(discover, "resolve", lambda n: Found(id=dev.id, host=dev.host))
+    monkeypatch.setattr(cli, "Device", lambda host: device.Device(host, timeout=0.3))
+    monkeypatch.setattr(cli, "Broker", lambda cfg: pytest.fail("fell back to MQTT"))
+    dev.delay_cmd = 1
+    assert run(monkeypatch, capsys, "cmd", "proj", "echo", "value=4")[0] == 3
+    assert sum(p == "cmd/echo" for _, p, _ in dev.requests) == 1
+
+
+def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):
+    zero = discover.Zeroconf
+    monkeypatch.setattr(discover, "Zeroconf", lambda: zero(interfaces=["127.0.0.1"]))
+    d = FakeDevice()
+    zc = d.advertise()
+    try:
+        f = discover.resolve("aabbcc")
+        assert (f.id, f.host, f.project) == (d.id, "127.0.0.1", "proj")
+        with pytest.raises(NotFound):
+            discover.resolve("nothing")
+    finally:
+        zc.close()
+        d.close()
+
+
+def test_merge_and_pick():
+    a = discover.merge([
+        [Found("p-000001", host="1.2.3.4", state="online")],
+        [Found("p-000001", version="2", state="offline", mqtt=False), Found("p-000002", mqtt=False, state="offline")],
+        [Found("p-000003", port="/dev/x")],
+    ])  # fmt: skip
+    assert [d.id for d in a] == ["p-000001", "p-000002", "p-000003"]
+    assert (a[0].state, a[0].version, a[0].mqtt) == ("online", "2", False)
+    assert [d.needs_setup for d in a] == [False, False, True]
+    assert discover.pick(a, "02").id == "p-000002"
+    with pytest.raises(EspetError, match="several"):
+        discover.pick(a, "p-")
+
+
+def test_config_file_is_private_and_round_trips(monkeypatch):
+    s = settings.Settings()
+    s.wifi.ssid, s.wifi.password = "Caf\u00e9 \"x\" \\ y", "tab\tnew\nline"
+    s.mqtt.host, s.mqtt.tls = "broker", True
+    p = settings.save(s)
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    assert settings.load() == s and "tab" not in repr(s)
+    assert s.mqtt.real_port == 8883
+    monkeypatch.setenv("MQTT_PORT", "1234")
+    monkeypatch.setenv("MQTT_USE_TLS", "false")
+    assert settings.load().mqtt.real_port == 1234 and settings.load().mqtt.tls is False
+
+
+def test_setup_over_usb(monkeypatch, capsys, dev):
+    class FakeImprov:
+        def __init__(self, port):
+            assert port == "/dev/ttyX"
+
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *_: None
+
+        def info(self, timeout):
+            return type("I", (), {"id": dev.id})
+
+        def send_wifi(self, ssid, password):
+            assert (ssid, password) == ("net", "pw")
+            return dev.host
+
+    monkeypatch.setattr(setup.improv, "Improv", FakeImprov)
+    monkeypatch.setenv("MQTT_HOSTNAME", "broker")
+    args = ("--json", "setup", "--port", "/dev/ttyX", "--ssid", "net", "--password", "pw", "--name", "Desk", "--set", "level=3")
+    code, out, _ = run(monkeypatch, capsys, *args)
+    assert code == 0 and json.loads(out) == [{"ok": True, "id": dev.id, "host": dev.host, "mqtt": True}]
+    assert dev.config["framework"]["mqtt_host"] == "broker" and dev.config["framework"]["name"] == "Desk"
+    assert dev.config["app"]["level"] == "3"
+
+
+def test_setup_over_access_point(monkeypatch, dev):
+    log = []
+
+    def nmcli(*args, timeout=45):
+        log.append(args)
+        return "802-11-wireless:home-uuid\n" if "--active" in args else ""
+
+    monkeypatch.setattr(softap, "available", lambda: True)
+    monkeypatch.setattr(softap, "_nmcli", nmcli)
+    monkeypatch.setattr(softap, "ADDRESS", dev.host)
+    monkeypatch.setattr(setup, "mdns", lambda s, want: [Found(want, host=dev.host)])
+    cfg = settings.Settings()
+    cfg.wifi.ssid = "net"
+    # The fake has no wifi-add, which shows that the PC's own network comes
+    # back even when setup fails.
+    with pytest.raises(EspetError):
+        setup.over_ap(dev.id, cfg, {"name": "x"})
+    assert ("dev", "wifi", "connect", dev.id) in log
+    assert log[-2:] == [("con", "delete", "id", dev.id), ("con", "up", "uuid", "home-uuid")]
+    assert dev.config["framework"]["name"] == "x"
+
+
+def test_scan_reads_escaped_names(monkeypatch):
+    monkeypatch.setattr(softap, "available", lambda: True)
+    monkeypatch.setattr(softap, "_nmcli", lambda *a, **k: "pcb-map-a1b2c3\nCaf\\:e\npcb-map-a1b2c3\n\nHome-123456x\n")
+    assert softap.scan() == ["pcb-map-a1b2c3"]
+
+
+def test_setup_without_devices_explains_the_phone_route(monkeypatch, capsys):
+    monkeypatch.setattr(discover, "usb", lambda: [])
+    monkeypatch.setattr(softap, "available", lambda: False)
+    code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "x")
+    assert code == 3 and "phone" in err

@@ -1,0 +1,13 @@
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../components/esp_pet/partitions/pet_4mb.csv"
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+
+# Emulated Ethernet, and short timers so that tests finish quickly.
+CONFIG_ETH_USE_OPENETH=y
+CONFIG_PET_NET_QEMU=y
+CONFIG_PET_CONFIRM_AFTER_S=5
+CONFIG_PET_CONFIRM_TIMEOUT_S=25
+CONFIG_PET_HEALTHY_AFTER_S=40
+CONFIG_PET_SAFE_MODE_RETRY_S=3600
+# Emulated flash is slow, and this reads the whole dump at every boot.
+CONFIG_ESP_COREDUMP_CHECK_BOOT=n

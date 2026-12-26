@@ -1,0 +1,115 @@
+menu "ESP Pet framework"
+
+    config PET_MQTT_HOST
+        string "Default MQTT broker"
+        default ""
+        help
+            Used until a broker is configured. Leave empty to keep MQTT off.
+
+    config PET_SETUP_AP_PASSWORD
+        string "Setup access point password"
+        default ""
+        help
+            Empty makes an open access point. Otherwise 8 to 63 characters.
+
+    config PET_BUTTON_GPIO
+        int "Setup/reset button GPIO (-1: none)"
+        default -1
+        range -1 48
+        help
+            Active-low. Hold 3 s and release to open setup. Hold 10 s to erase
+            everything. Off by default, because an app that drives this pin low
+            would trigger a factory reset.
+
+    config PET_SETUP_DELAY_S
+        int "Open setup after this many seconds without WiFi"
+        default 180
+
+    config PET_RECOVERY_RETRY_S
+        int "Seconds between WiFi retries while setup is open"
+        default 60
+
+    config PET_CLIENT_PAUSE_S
+        int "Longest retry pause for a setup client, in seconds"
+        default 600
+
+    config PET_DEAD_LINK_S
+        int "Reassociate after the gateway and broker are silent this long, in seconds"
+        default 300
+
+    config PET_CRASHES_TO_SAFE_MODE
+        int "Crashes before safe mode"
+        default 3
+        range 1 100
+
+    config PET_SAFE_CRASHES_TO_ROLLBACK
+        int "Crashes in safe mode before rolling back"
+        default 3
+        range 1 100
+
+    config PET_HEALTHY_AFTER_S
+        int "Forget earlier crashes after running this many seconds"
+        default 300
+
+    config PET_SAFE_MODE_RETRY_S
+        int "Leave safe mode to retry the app after this many seconds"
+        default 600
+
+    config PET_CONFIRM_AFTER_S
+        int "Confirm a new image after it is healthy for this many seconds"
+        default 60
+
+    config PET_CONFIRM_TIMEOUT_S
+        int "Roll back a new image that is not confirmed after this many seconds"
+        default 300
+
+    config PET_MAX_SETTINGS
+        int "Maximum number of app settings"
+        default 32
+        range 0 56
+
+    config PET_MAX_COMMANDS
+        int "Maximum number of app commands"
+        default 32
+
+    config PET_MAX_HA_ENTITIES
+        int "Maximum number of app Home Assistant entities"
+        default 16
+        range 1 64
+
+    config PET_MAX_HEALTH_CHECKS
+        int "Maximum number of health checks"
+        default 8
+        range 1 32
+
+    config PET_HTTP_MAX_BODY
+        int "Largest JSON request body"
+        default 4096
+
+    config PET_HTTP_APP_ROUTES
+        int "HTTP routes reserved for the app"
+        default 8
+
+    config PET_HTTP_STACK
+        int "HTTP server stack size"
+        default 6144
+
+    config PET_MQTT_MAX_MESSAGE
+        int "Largest MQTT message to accept"
+        default 8192
+
+    config PET_TASK_STACK
+        int "Supervisor task stack size"
+        default 4096
+
+    config PET_TASK_PRIORITY
+        int "Supervisor task priority"
+        default 4
+        range 1 20
+
+    config PET_NET_QEMU
+        bool "Use QEMU's emulated Ethernet instead of WiFi (tests only)"
+        depends on ETH_USE_OPENETH
+        default n
+
+endmenu

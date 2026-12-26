@@ -1,0 +1,268 @@
+import json
+import threading
+import time
+
+import httpx
+import pytest
+from conftest import HOST, free_port
+
+from espet import NotFound, Rejected, RolledBack
+from espet.release import Server, announce
+
+
+def test_http_api(board):
+    d = board.dev
+    i = d.info()
+    assert i["project"] == "pet-test" and i["version"] == "1.0.0" and i["chip"] == "esp32"
+    assert i["id"].startswith("pet-test-") and i["reset_reason"] == "power_on" and not i["safe_mode"]
+    page = httpx.get(f"http://{d.host}/pet")
+    assert page.status_code == 200 and "/api/pet/" in page.text
+
+    schema = d.schema()
+    assert {"level", "label", "mqtt_host"} <= {s["key"] for s in schema["settings"]}
+    assert {"echo", "reboot", "rollback", "factory-reset"} <= {c["name"] for c in schema["commands"]}
+
+    # settings: typed, ranged, all or nothing, secrets hidden
+    assert d.config()["app"]["level"] == 7
+    assert d.set_config({"level": "55", "label": 'a "b" é'})["app"] == {"level": 55, "label": 'a "b" é', "crash_at_start": False}
+    for bad in ({"level": 101}, {"level": "x"}, {"nope": 1}, {"label": "changed", "level": -1}):
+        with pytest.raises(Rejected) as e:
+            d.set_config(bad)
+        assert e.value.status in (400, 404)
+    assert d.config()["app"]["label"] == 'a "b" é'
+    c = d.set_config({"mqtt_pass": "hunter2"})
+    assert c["secrets"]["mqtt_pass"] is True and "hunter2" not in json.dumps(d.config())
+
+    # commands
+    assert d.cmd("echo", {"value": 5}) == {"value": 5}
+    for name, args in (("echo", {}), ("echo", {"value": "x"}), ("missing", {})):
+        with pytest.raises(Rejected):
+            d.cmd(name, args)
+
+    # writes from another site's page are refused, and so is junk
+    base = f"http://{d.host}/api/pet"
+    assert httpx.patch(f"{base}/config", json={"level": 1}).status_code == 403
+    assert httpx.post(f"{base}/cmd/factory-reset").status_code == 403
+    assert httpx.post(f"{base}/ota", content=b"x" * 500).status_code == 403
+    assert httpx.post(f"{base}/cmd/echo", content=b"{", headers={"X-Pet": "1"}).status_code == 400
+    assert httpx.patch(f"{base}/config", content=b"x" * 100_000, headers={"X-Pet": "1"}).status_code == 413
+    assert d.config()["app"]["level"] == 55
+
+    tasks = {t["name"] for t in d.cmd("tasks")["tasks"]}
+    assert {"esp_pet", "httpd", "app"} <= tasks
+
+    # settings survive a power cut, then clear-app and factory-reset
+    board.power_off()
+    board.power_on()
+    board.wait()
+    c = d.config()
+    assert c["app"]["level"] == 55 and c["secrets"]["mqtt_pass"]
+    d.cmd("clear-app")
+    board.wait_boot(3)
+    board.wait()
+    c = d.config()
+    assert c["app"]["level"] == 7 and c["secrets"]["mqtt_pass"]
+    d.cmd("factory-reset")
+    board.wait_boot(4)
+    board.wait()
+    assert not d.config()["secrets"]["mqtt_pass"]
+
+
+def test_good_ota_is_confirmed_and_can_be_undone(board):
+    i = board.dev.ota(board.image("2.0.0"), timeout=150)
+    assert i["version"] == "2.0.0" and i["ota"]["slot"] == "ota_1" and i["ota"]["confirmed"]
+    board.power_off()
+    board.power_on()
+    assert board.wait()["version"] == "2.0.0"
+    board.dev.cmd("rollback")
+    assert board.wait(lambda i: i["version"] == "1.0.0")["ota"]["confirmed"]
+
+
+def test_polling_does_not_break_rollback(board):
+    """Two image checks at once fail in IDF, so status must never start one."""
+    board.dev.ota(board.image("2.0.0"), timeout=150)
+    stop = threading.Event()
+    slowest = 0.0
+
+    def poll():
+        nonlocal slowest
+        while not stop.is_set():
+            t = time.monotonic()
+            try:
+                board.dev.__class__(board.dev.host).info()
+                slowest = max(slowest, time.monotonic() - t)
+            except NotFound:
+                pass
+
+    threads = [threading.Thread(target=poll) for _ in range(2)]
+    for t in threads:
+        t.start()
+    try:
+        time.sleep(2)
+        assert slowest < 1.5
+        board.dev.cmd("rollback")
+        board.wait(lambda i: i["version"] == "1.0.0")
+    finally:
+        stop.set()
+        for t in threads:
+            t.join()
+
+
+def test_ota_refuses_wrong_images(board):
+    d = board.dev
+    before = d.info()
+    good = board.image("2.0.0")
+    with pytest.raises(Rejected, match="project"):
+        d.push(board.image("2.0.1", project="other"))
+    with pytest.raises(Rejected, match="chip"):
+        d.push(board.image("2.0.2", chip=9))
+    good.sha256 = "0" * 64
+    with pytest.raises(Rejected, match="hash"):
+        d.push(good)
+    flipped = bytearray(good.data)
+    flipped[200_000] ^= 1
+    good.data = bytes(flipped)
+    with pytest.raises(Rejected, match="damaged"):
+        d.push(good)
+    time.sleep(2)
+    after = d.info()
+    assert after["uptime_s"] >= before["uptime_s"] and after["ota"]["slot"] == "ota_0" and not after["ota"]["busy"]
+
+
+def test_busy_while_unconfirmed(board):
+    board.dev.push(board.image("2.0.0-mute"))
+    board.wait(lambda i: i["version"] == "2.0.0-mute")
+    with pytest.raises(Rejected) as e:
+        board.dev.push(board.image("3.0.0"))
+    assert e.value.status == 409
+
+
+@pytest.mark.parametrize("fault", ["panic", "hang", "mute"])
+def test_bad_ota_rolls_back(board, fault):
+    board.dev.set_config({"level": 33})
+    with pytest.raises(RolledBack):
+        board.dev.ota(board.image(f"2.0.0-{fault}"), timeout=150)
+    i = board.wait()
+    assert i["version"] == "1.0.0" and i["ota"]["confirmed"] and not i["safe_mode"]
+    assert board.dev.config()["app"]["level"] == 33
+
+
+def test_power_cut_during_ota(board):
+    image = board.image("2.0.0")
+
+    def cut(done, total):
+        if done > total // 2:
+            board.power_off()
+
+    with pytest.raises(Exception):
+        board.dev.push(image, progress=cut)
+    board.power_on()
+    i = board.wait()
+    assert i["version"] == "1.0.0" and i["ota"]["slot"] == "ota_0"
+    assert board.dev.ota(image, timeout=150)["version"] == "2.0.0"
+
+
+def test_crash_loop_enters_safe_mode_and_recovers(board):
+    d = board.dev
+    d.set_config({"crash_at_start": True, "name": "kept"})
+    d.cmd("reboot")
+    i = board.wait(lambda i: i["safe_mode"], 150)
+    assert i["reset_reason"] == "panic" and i["crashes"] == 3 and i["coredump"]
+    assert len(d.coredump()) > 1000
+    assert d.config()["app"]["crash_at_start"] is True
+    d.cmd("clear-app")
+    i = board.wait(lambda i: not i["safe_mode"])
+    assert i["name"] == "kept" and i["crashes"] == 0
+
+
+def test_reboot_leaves_safe_mode(board):
+    board.dev.cmd("safe-mode")
+    assert board.wait(lambda i: i["safe_mode"])["reset_reason"] == "software"
+    board.dev.cmd("reboot")
+    board.wait(lambda i: not i["safe_mode"])
+
+
+def test_crashing_in_safe_mode_returns_to_the_old_image(board):
+    board.dev.ota(board.image("2.0.0"), timeout=150)
+    boots = board.boots()
+    for n in range(1, 7):  # three to reach safe mode, three more to leave the image
+        assert board.wait()["safe_mode"] is (n > 3)
+        board.dev.cmd("crash")
+        board.wait_boot(boots + n)
+    i = board.wait()
+    assert i["version"] == "1.0.0" and i["ota"]["confirmed"] and not i["safe_mode"]
+
+
+def test_missed_health_deadline_restarts(board):
+    boots = board.boots()
+    board.dev.cmd("hang")
+    board.wait_boot(boots + 1)
+    i = board.wait()
+    assert i["crashes"] == 1 and not i["safe_mode"]
+
+
+def test_mqtt(board, mosquitto):
+    d = board.dev
+    id = d.info()["id"]
+    d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
+    board.wait(lambda i: i["mqtt"]["connected"])
+    with mosquitto.connect() as b:
+        b.subscribe("homeassistant/#")
+        topic, payload = b.messages.get(timeout=10)
+        assert id in topic
+        config = json.loads(payload)
+        assert config["dev"] and config["o"] and config["cmps"]
+    with mosquitto.connect() as b:
+        assert b.collect(1.5)[id]["online"]
+    with mosquitto.connect() as b:
+        assert b.cmd(id, "echo", {"value": 9}) == {"value": 9}
+        with pytest.raises(Rejected):
+            b.cmd(id, "missing")
+
+    # A broker outage must not restart the device, and it must come back.
+    up = d.info()["uptime_s"]
+    mosquitto.stop()
+    board.wait(lambda i: not i["mqtt"]["connected"])
+    assert d.info()["state"] == "lan_only"
+    mosquitto.start()
+    i = board.wait(lambda i: i["mqtt"]["connected"])
+    assert i["uptime_s"] > up
+    with mosquitto.connect() as b:
+        assert b.cmd(id, "echo", {"value": 1}) == {"value": 1}  # subscriptions restored
+
+    # Power loss is reported by the broker, through the last will.
+    board.power_off()
+    deadline = time.monotonic() + 60
+    while True:
+        with mosquitto.connect() as b:
+            if not b.collect(1)[id]["online"]:
+                break
+        assert time.monotonic() < deadline
+
+
+def test_retained_command_is_ignored(board, mosquitto):
+    d = board.dev
+    id = d.info()["id"]
+    with mosquitto.connect() as b:
+        b.publish(f"pet/{id}/cmd/reboot", "{}", retain=True)
+    d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
+    board.wait(lambda i: i["mqtt"]["connected"])
+    time.sleep(5)
+    assert board.boots() == 1
+
+
+def test_release_pull(board, mosquitto):
+    d = board.dev
+    id = d.info()["id"]
+    d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
+    board.wait(lambda i: i["mqtt"]["connected"])
+    image = board.image("2.0.0")
+    with mosquitto.connect() as b, Server(image, "fw.bin", free_port()) as server:
+        announce(b, "pet-test", image, f"http://{HOST}:{server.port}/fw.bin")
+        b.subscribe(f"pet/{id}/update")
+        deadline = time.monotonic() + 15
+        while b"2.0.0" not in b.messages.get(timeout=10)[1]:
+            assert time.monotonic() < deadline
+        b.cmd(id, "update")
+        i = board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
+    assert i["ota"]["slot"] == "ota_1"

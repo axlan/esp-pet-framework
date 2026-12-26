@@ -1,0 +1,3 @@
+dependencies:
+  esp_pet:
+    path: ../../../../components/esp_pet

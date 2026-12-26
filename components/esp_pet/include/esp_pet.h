@@ -1,0 +1,141 @@
+// esp_pet: WiFi setup and recovery, MQTT, OTA and crash recovery for ESP-IDF.
+//
+// Register settings, commands, subscriptions and entities first, then call
+// pet_start() as early as possible: code that runs before it is not covered by
+// safe mode.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "cJSON.h"
+#include "esp_err.h"
+#include "esp_event.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---------------------------------------------------------------- lifecycle
+
+typedef struct {
+    const char *project;        // [a-z0-9-], at most 24 characters
+    const char *version;        // NULL: the version in the app image
+    void (*app_start)(void);    // not called in safe mode
+    void (*on_identify)(void);  // optional: blink an LED, etc.
+} pet_config_t;
+
+#ifdef __cplusplus
+#define PET_DEFAULTS(project_, version_) (pet_config_t{project_, version_, nullptr, nullptr})
+#else
+#define PET_DEFAULTS(project_, version_) \
+    ((pet_config_t){.project = (project_), .version = (version_)})
+#endif
+
+// Starts everything and then calls app_start on the calling task. Does not
+// wait for the network. The config struct is copied, its strings are not.
+esp_err_t pet_start(const pet_config_t *config);
+
+const char *pet_id(void);         // "<project>-<last 3 MAC bytes>"
+bool pet_in_safe_mode(void);
+bool pet_is_online(void);         // has an IP address
+
+// Restarts after a delay, so that a pending reply can still be sent.
+void pet_restart(uint32_t delay_ms);
+
+ESP_EVENT_DECLARE_BASE(PET_EVENT);
+typedef enum {
+    PET_EVENT_NET_STATE,          // const char *: new state name
+    PET_EVENT_MQTT_CONNECTED,
+    PET_EVENT_MQTT_DISCONNECTED,
+    PET_EVENT_SETTING_CHANGED,    // const char *: key
+    PET_EVENT_OTA_STARTED,        // stop timing-critical work: flash writes stall both cores
+    PET_EVENT_OTA_FAILED,
+    PET_EVENT_RESTARTING,
+} pet_event_t;
+
+// ----------------------------------------------------------------- settings
+
+typedef enum { PET_BOOL, PET_INT, PET_FLOAT, PET_STRING } pet_type_t;
+
+// Must stay valid forever: use a static const.
+typedef struct {
+    const char *key;            // at most 15 characters
+    pet_type_t type;
+    const char *help;
+    const char *def;            // default, as text
+    double min, max;            // numbers: ignored when both are 0. Strings: max length
+    bool secret;                // never readable over the network
+    void (*on_change)(const char *key);  // runs on the HTTP server task
+} pet_setting_t;
+
+esp_err_t pet_register_setting(const pet_setting_t *setting);  // before pet_start()
+
+int64_t pet_get_int(const char *key);
+bool pet_get_bool(const char *key);
+double pet_get_float(const char *key);
+// Always terminates buf. Returns ESP_ERR_INVALID_SIZE if the value was cut.
+esp_err_t pet_get_string(const char *key, char *buf, size_t len);
+esp_err_t pet_set(const char *key, const char *value);  // validates and saves
+
+// ----------------------------------------------------------------- commands
+
+typedef struct {
+    const char *name;
+    pet_type_t type;
+    const char *help;
+    bool required;
+} pet_arg_t;
+
+// `args` is a validated object. Add reply fields to `result`. Runs on the HTTP
+// or MQTT task, so return quickly and leave long work to an app task.
+typedef esp_err_t (*pet_command_fn_t)(const cJSON *args, cJSON *result, void *ctx);
+
+// Must stay valid forever: use a static const.
+typedef struct {
+    const char *name;
+    const char *help;
+    const pet_arg_t *args;
+    size_t arg_count;
+    pet_command_fn_t handler;
+    void *ctx;
+    bool in_safe_mode;          // usable when app_start has not run
+} pet_command_t;
+
+esp_err_t pet_register_command(const pet_command_t *command);
+
+// --------------------------------------------------------------------- MQTT
+
+// Payload is not terminated. Runs on the MQTT task.
+typedef void (*pet_mqtt_fn_t)(const char *topic, const char *data, size_t len, void *ctx);
+
+// Restored on every reconnect. `topic` may use + and #, and is copied.
+esp_err_t pet_mqtt_subscribe(const char *topic, int qos, pet_mqtt_fn_t fn, void *ctx);
+// ESP_ERR_INVALID_STATE while disconnected; nothing is queued.
+esp_err_t pet_mqtt_publish(const char *topic, const void *data, size_t len, int qos, bool retain);
+bool pet_mqtt_connected(void);
+// Writes "pet/<id>/<suffix>" and returns buf.
+const char *pet_topic(char *buf, size_t len, const char *suffix);
+
+// Adds a Home Assistant entity. `json` is the body of an MQTT discovery
+// component, e.g. {"p":"sensor","name":"Lux","stat_t":"{base}/lux"}.
+// {base} becomes "pet/<id>". unique_id is filled in. Strings are not copied.
+esp_err_t pet_ha_add_entity(const char *object_id, const char *json);
+
+// ------------------------------------------------------------------- health
+
+typedef int pet_health_t;
+// The device restarts, and the restart counts as a crash, when a registered
+// check is not fed in time. Returns a negative value when out of slots.
+pet_health_t pet_health_register(const char *name, uint32_t timeout_ms);
+void pet_health_feed(pet_health_t check);
+
+// --------------------------------------------------------------------- HTTP
+
+// httpd_handle_t of the shared server, for app routes. NULL before pet_start().
+void *pet_http_server(void);
+
+#ifdef __cplusplus
+}
+#endif
