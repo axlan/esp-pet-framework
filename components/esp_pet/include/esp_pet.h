@@ -28,7 +28,8 @@ typedef struct {
     void (*app_start)(void);
     void (*on_identify)(void);  // optional: blink an LED, etc.
     // Optional: add HTTP routes to this httpd_handle_t. Settings are readable,
-    // the network is not up yet. Not called in safe mode.
+    // the network is not up yet. Not called in safe mode. "/" leads to the setup
+    // page unless the app takes it.
     void (*on_http)(void *server);
 } pet_config_t;
 
@@ -142,9 +143,8 @@ void pet_health_feed(pet_health_t check);
 
 // --------------------------------------------------------------------- HTTP
 
-// httpd_handle_t of the shared server. NULL before pet_start(). GET routes must
-// be added in on_http: later ones are refused, because the setup page's "/*"
-// already matches them.
+// httpd_handle_t of the shared server, to add routes later than on_http. NULL
+// before pet_start().
 void *pet_http_server(void);
 
 #ifdef __cplusplus

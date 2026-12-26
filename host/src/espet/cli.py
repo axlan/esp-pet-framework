@@ -131,10 +131,9 @@ def init() -> None:
 @app.command()
 def find(
     timeout: Annotated[float, typer.Option(help="Seconds to listen for mDNS")] = 3,
-    usb: Annotated[bool, typer.Option(help="Also ask devices on USB ports")] = True,
 ) -> None:
-    """List devices on the network, the broker, USB, and in setup mode."""
-    devices, problems = discover.find(settings.load(), timeout, usb)
+    """List devices on the network, the broker, and in setup mode."""
+    devices, problems = discover.find(settings.load(), timeout)
     for p in problems:
         note(f"warning: {p}")
     if not softap.available():
@@ -142,13 +141,12 @@ def find(
     rows = [["ID", "VERSION", "STATE", "ADDRESS", "MQTT", "SETUP"]]
     for d in devices:
         mqtt = {None: "-", True: "online", False: "offline"}[d.mqtt]
-        rows.append([d.id, d.version or "-", d.state or "-", d.host or "-", mqtt, d.port or ("access point" if d.setup_ap else "-")])
+        rows.append([d.id, d.version or "-", d.state or "-", d.host or "-", mqtt, "access point" if d.setup_ap else "-"])
     emit([d.as_dict() for d in devices], table(rows) if devices else "No devices found.")
 
 
 @app.command()
 def setup(
-    port: Annotated[Optional[str], typer.Option(help="Serial port of the device")] = None,
     ap: Annotated[Optional[str], typer.Option(help="Setup access point of the device")] = None,
     all_: Annotated[bool, typer.Option("--all", help="Set up every device that needs it")] = False,
     ssid: Annotated[Optional[str], typer.Option(help="WiFi network to join")] = None,
@@ -159,7 +157,8 @@ def setup(
 ) -> None:
     """Connect new devices to WiFi and MQTT.
 
-    Without --port or --ap, looks on USB first, then for access points.
+    Joins their setup access points, so this PC needs WiFi and NetworkManager.
+    Without --ap, looks for them.
     """
     cfg = settings.load()
     if ssid is not None:
@@ -171,37 +170,29 @@ def setup(
     extra: dict[str, Any] = dict(parse_pairs(set_ or []))
     if name:
         extra["name"] = name
-    if sum(map(bool, (port, ap, all_))) > 1:
-        raise EspetError("use only one of --port, --ap and --all")
+    if sum(map(bool, (ap, all_))) > 1:
+        raise EspetError("use only one of --ap and --all")
     if all_ and name:
         raise EspetError("--name would give every device the same name")
 
-    if port:
-        targets = [("usb", port)]
-    elif ap:
-        targets = [("ap", ap)]
+    if ap:
+        targets = [ap]
     else:
         note("Looking for devices that need setup")
-        usb = discover.usb()
-        seen = {d.id for d in usb}
-        aps = [d for d in discover.access_points() if d.id not in seen] if all_ or not usb else []
-        targets = [("usb", d.port) for d in usb] + [("ap", d.id) for d in aps]
+        targets = [d.id for d in discover.access_points()]
         if not targets:
             hint = "" if softap.available() else (
                 " This PC cannot scan for setup access points (nmcli is not installed)."
                 " To use a phone, join the WiFi network named <project>-<6 digits> and follow the page that opens."
             )
-            raise NotFound("no device in setup mode found on USB or WiFi." + hint)
+            raise NotFound("no device in setup mode found." + hint)
         if len(targets) > 1 and not all_:
-            raise EspetError(f"found several devices, choose one or use --all: {', '.join(t for _, t in targets)}")
+            raise EspetError(f"found several devices, choose one or use --all: {', '.join(targets)}")
 
     results, failed = [], None
-    for kind, target in targets:
+    for target in targets:
         try:
-            if kind == "usb":
-                r = prov.over_usb(target, cfg, extra, note)
-            else:
-                r = prov.over_ap(target, cfg, extra, ap_password, note)
+            r = prov.over_ap(target, cfg, extra, ap_password, note)
             results.append({"ok": r.mqtt is not False, "id": r.id, "host": r.host, "mqtt": r.mqtt})
         except EspetError as e:
             failed = e

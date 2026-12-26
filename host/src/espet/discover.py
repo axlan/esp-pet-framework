@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from zeroconf import ServiceBrowser, Zeroconf
 
-from . import improv, softap
+from . import softap
 from .broker import Broker
 from .errors import EspetError, NotFound
 from .settings import Settings
@@ -25,12 +25,11 @@ class Found:
     state: str = ""
     host: str = ""
     mqtt: bool | None = None  # None: never seen on the broker
-    port: str = ""
     setup_ap: bool = False
 
     @property
     def needs_setup(self) -> bool:
-        return not self.host and bool(self.port or self.setup_ap)
+        return not self.host and self.setup_ap
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -64,23 +63,6 @@ def mdns(seconds: float = 3, want: str | None = None) -> list[Found]:
     finally:
         zc.close()
     return list(found.values())
-
-
-def _usb(port: str) -> Found | None:
-    try:
-        with improv.Improv(port) as dev:
-            i = dev.info(timeout=3.5)  # enough for a device that this restarted
-        return Found(i.id or port, i.project, i.version, "setup", port=port)
-    except EspetError:
-        return None
-
-
-def usb(ports: list[str] | None = None) -> list[Found]:
-    ports = improv.usb_ports() if ports is None else ports
-    if not ports:
-        return []
-    with ThreadPoolExecutor(len(ports)) as pool:
-        return [f for f in pool.map(_usb, ports) if f]
 
 
 def access_points() -> list[Found]:
@@ -117,11 +99,9 @@ def merge(groups: list[list[Found]]) -> list[Found]:
     return sorted(out.values(), key=lambda f: f.id)
 
 
-def find(cfg: Settings, seconds: float = 3, use_usb: bool = True) -> tuple[list[Found], list[str]]:
+def find(cfg: Settings, seconds: float = 3) -> tuple[list[Found], list[str]]:
     """Returns the devices and the problems met on the way."""
     routes = {"mDNS": lambda: mdns(seconds), "MQTT": lambda: over_mqtt(cfg), "WiFi scan": access_points}
-    if use_usb:
-        routes["USB"] = usb
     groups, problems = [], []
     with ThreadPoolExecutor(len(routes)) as pool:
         jobs = {name: pool.submit(fn) for name, fn in routes.items()}

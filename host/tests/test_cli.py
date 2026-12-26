@@ -2,6 +2,7 @@ import json
 import os
 import stat
 import sys
+from contextlib import contextmanager
 
 import pytest
 from fake import FakeDevice
@@ -136,7 +137,7 @@ def test_merge_and_pick():
     a = discover.merge([
         [Found("p-000001", host="1.2.3.4", state="online")],
         [Found("p-000001", version="2", state="offline", mqtt=False), Found("p-000002", mqtt=False, state="offline")],
-        [Found("p-000003", port="/dev/x")],
+        [Found("p-000003", setup_ap=True)],
     ])  # fmt: skip
     assert [d.id for d in a] == ["p-000001", "p-000002", "p-000003"]
     assert (a[0].state, a[0].version, a[0].mqtt) == ("online", "2", False)
@@ -159,28 +160,31 @@ def test_config_file_is_private_and_round_trips(monkeypatch):
     assert settings.load().mqtt.real_port == 1234 and settings.load().mqtt.tls is False
 
 
-def test_setup_over_usb(monkeypatch, capsys, dev):
-    class FakeImprov:
-        def __init__(self, port):
-            assert port == "/dev/ttyX"
+def test_setup(monkeypatch, capsys, dev):
+    joined = []
 
-        __enter__ = lambda self: self
-        __exit__ = lambda self, *_: None
+    @contextmanager
+    def join(ssid, password):
+        joined.append((ssid, password))
+        yield dev.host
 
-        def info(self, timeout):
-            return type("I", (), {"id": dev.id})
-
-        def send_wifi(self, ssid, password):
-            assert (ssid, password) == ("net", "pw")
-            return dev.host
-
-    monkeypatch.setattr(setup.improv, "Improv", FakeImprov)
+    sent = []
+    cmd = device.Device.cmd
+    monkeypatch.setattr(device.Device, "cmd", lambda self, name, args=None: sent.append((name, args)) if name == "wifi-add" else cmd(self, name, args))
+    monkeypatch.setattr(softap, "joined", join)
+    monkeypatch.setattr(softap, "scan", lambda: [dev.id])
+    monkeypatch.setattr(setup, "mdns", lambda s, want: [Found(want, host=dev.host)])
     monkeypatch.setenv("MQTT_HOSTNAME", "broker")
-    args = ("--json", "setup", "--port", "/dev/ttyX", "--ssid", "net", "--password", "pw", "--name", "Desk", "--set", "level=3")
+    args = ("--json", "setup", "--ssid", "net", "--password", "pw", "--ap-password", "ap", "--name", "Desk", "--set", "level=3")
     code, out, _ = run(monkeypatch, capsys, *args)
     assert code == 0 and json.loads(out) == [{"ok": True, "id": dev.id, "host": dev.host, "mqtt": True}]
+    assert joined == [(dev.id, "ap")] and sent == [("wifi-add", {"ssid": "net", "password": "pw"})]
     assert dev.config["framework"]["mqtt_host"] == "broker" and dev.config["framework"]["name"] == "Desk"
     assert dev.config["app"]["level"] == "3"
+
+    monkeypatch.setattr(softap, "scan", lambda: ["p-000001", "p-000002"])
+    code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "net")
+    assert code == 1 and "p-000001, p-000002" in err
 
 
 def test_setup_over_access_point(monkeypatch, dev):
@@ -212,7 +216,6 @@ def test_scan_reads_escaped_names(monkeypatch):
 
 
 def test_setup_without_devices_explains_the_phone_route(monkeypatch, capsys):
-    monkeypatch.setattr(discover, "usb", lambda: [])
     monkeypatch.setattr(softap, "available", lambda: False)
     code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "x")
     assert code == 3 and "phone" in err

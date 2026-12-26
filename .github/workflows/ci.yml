@@ -23,6 +23,11 @@ jobs:
       matrix:
         example: [idf_basic, arduino_component]
         target: [esp32, esp32s3, esp32c3]
+        idf: [v5.5.7, v6.1.1]
+        exclude:  # the Arduino core 3.x is for ESP-IDF 5
+          - {example: arduino_component, idf: v6.1.1}
+    env:
+      IDF_VERSION: ${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - run: scripts/idf.sh examples/${{ matrix.example }} -DIDF_TARGET=${{ matrix.target }} build
@@ -30,6 +35,12 @@ jobs:
 
   emulator:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v5.5.7, v6.1.1]
+    env:
+      IDF_VERSION: ${{ matrix.idf }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5

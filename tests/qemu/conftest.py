@@ -20,6 +20,7 @@ import pytest
 
 from espet import Broker, Device, Image, Mqtt, NotFound
 
+collect_ignore = ["app"]  # downloaded components bring tests of their own
 HERE = Path(__file__).parent
 BUILD = HERE / "app" / "build"
 IDF = f"espressif/idf:{os.environ.get('IDF_VERSION', 'v5.5.7')}"

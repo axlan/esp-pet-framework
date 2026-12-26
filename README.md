@@ -14,13 +14,14 @@ line tool and Python library.
 
 > **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
 > firmware in an emulator. On an ESP32 board, setup, updates, crash recovery and
-> WiFi recovery have been run against a real access point. Real phones, the
-> button and other chips have not been tested. See [Testing](#testing).
+> WiFi recovery have been run against a real access point. Real phones,
+> `espet setup` with a real NetworkManager, the button and other chips have not
+> been tested. See [Testing](#testing).
 
 ## Quick start
 
-Needs Docker and [uv](https://docs.astral.sh/uv/). ESP-IDF 5.5 also works
-directly, with `idf.py` in place of `scripts/idf.sh`.
+Needs Docker and [uv](https://docs.astral.sh/uv/). ESP-IDF 5.5 to 6.1 also
+works directly, with `idf.py` in place of `scripts/idf.sh`.
 
 ```sh
 uv tool install ./host
@@ -28,9 +29,12 @@ espet init                                     # save your WiFi and broker once
 
 scripts/idf.sh examples/idf_basic build
 PORT=/dev/ttyUSB0 scripts/idf.sh examples/idf_basic flash
-espet setup                                    # finds the device on USB
+espet setup                                    # joins the device's setup network
 espet find
 ```
+
+`espet setup` needs a PC with WiFi and NetworkManager (`nmcli`). Otherwise use a
+phone, as described below.
 
 `scripts/idf.sh` also takes a project outside this repository, such as `../my-project`.
 
@@ -90,7 +94,8 @@ Three rules keep a device recoverable:
 3. **Register a health check** in `app_start` for each important task. Without
    one, a task that is stuck but not crashing goes unnoticed.
 
-Add your own HTTP routes in the `on_http` callback of the config.
+Add your own HTTP routes in the `on_http` callback of the config, or later through
+`pet_http_server()`. `/` leads to the settings page unless you take it.
 
 ## What happens when things go wrong
 
@@ -102,7 +107,6 @@ Add your own HTTP routes in the `on_http` callback of the config.
 | Router replaced | Add the new network from a phone or `espet setup`. Old ones are kept |
 | Internet down, or broker down | Keeps running and retrying. Never restarts for this |
 | Connected, but gateway and broker silent for 5 to 6 minutes | Reconnects WiFi |
-| A network sent over USB does not work | It is forgotten again |
 | New firmware crashes, hangs, or is not healthy within 5 minutes | Returns to the old firmware |
 | 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes, then after 40, and so on up to a day |
 | 3 more crashes in safe mode | Returns to the previous firmware, if there is one |
@@ -118,8 +122,8 @@ to open setup, 10 s to erase everything.
 
 | Command | Purpose |
 |---|---|
-| `find` | Devices seen by mDNS, MQTT, USB and WiFi scan |
-| `setup [--all]` | Connect new devices, over USB or their setup network |
+| `find` | Devices seen by mDNS, MQTT and WiFi scan |
+| `setup [--all]` | Connect new devices, through their setup network |
 | `info [--tasks]` | Status, or CPU and stack use per task |
 | `config get / set / reset / schema` | Settings |
 | `cmd <device> [name] [key=value]` | Run a command, or list them |
@@ -134,9 +138,7 @@ to open setup, 10 s to erase everything.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
-- `find` and `setup` without `--port` send a short query to **every** USB
-  serial port. Use `find --no-usb` if something else is attached.
-- Setup networks need NetworkManager (`nmcli`). USB does not.
+- `setup` takes this PC off its own WiFi for a moment, and puts it back.
 - `MQTT_HOSTNAME`, `MQTT_PORT`, `MQTT_USE_TLS`, `MQTT_USERNAME`,
   `MQTT_PASSWORD`, `ESPET_WIFI_SSID` and `ESPET_WIFI_PASSWORD` override the
   saved configuration.
@@ -172,13 +174,13 @@ There is **no login**. Use it only on a network you trust:
 - The setup network is open by default, and firmware can be replaced through it
   too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
 - A web page you visit while on the same network cannot use `/api/pet/`: writes
-  need a header that browsers do not send across sites. The WiFi library's own
-  API (`/api/wifi/`) has no such check, so it is switched off.
+  need a header that browsers do not send across sites.
 - MQTT passwords and WiFi keys are not encrypted in flash.
 
 ## Limits
 
-- ESP-IDF 5.5 only. The WiFi library does not build on ESP-IDF 6.
+- ESP-IDF 5.5 to 6.1. Arduino code needs 5.5, until version 4 of the Arduino core.
+- Up to 5 saved networks.
 - 4 MB of flash or more.
 - Arduino IDE and PlatformIO's `framework = arduino` are not supported. Their
   prebuilt libraries fix the settings that rollback depends on.

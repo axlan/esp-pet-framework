@@ -23,7 +23,7 @@ void pet_net_request_setup(void) { s_setup = true; }
 void pet_net_refresh_name(void) {}
 void pet_net_tick(void) {}
 int pet_net_rssi(void) { return -42; }
-esp_err_t pet_net_factory_reset(void) { return ESP_OK; }
+bool pet_net_setup_url(int socket, char *url, size_t len) { return false; }
 
 esp_err_t pet_net_add(const char *ssid, const char *password, int priority)
 {
@@ -67,7 +67,7 @@ static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
     pet_wake();
 }
 
-esp_err_t pet_net_start(httpd_handle_t server)
+esp_err_t pet_net_start(void)
 {
     esp_netif_config_t cfg = ESP_NETIF_DEFAULT_ETH();
     esp_netif_t *netif = esp_netif_new(&cfg);
@@ -75,7 +75,7 @@ esp_err_t pet_net_start(httpd_handle_t server)
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
     phy_cfg.autonego_timeout_ms = 100;
     esp_eth_mac_t *mac = esp_eth_mac_new_openeth(&mac_cfg);
-    esp_eth_phy_t *phy = esp_eth_phy_new_dp83848(&phy_cfg);
+    esp_eth_phy_t *phy = esp_eth_phy_new_generic(&phy_cfg);
     esp_eth_config_t eth = ETH_DEFAULT_CONFIG(mac, phy);
     esp_eth_handle_t h;
     ESP_ERROR_CHECK(esp_eth_driver_install(&eth, &h));

@@ -22,7 +22,7 @@ typedef enum {
 
 enum {
     NET_ACT_CONNECT = 1 << 0,      // try all saved networks once
-    NET_ACT_OPEN_SETUP = 1 << 1,   // open the setup AP and Improv serial
+    NET_ACT_OPEN_SETUP = 1 << 1,   // open the setup access point
     NET_ACT_CLOSE_SETUP = 1 << 2,
     NET_ACT_REASSOCIATE = 1 << 3,  // drop the link and connect again
 };

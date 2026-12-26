@@ -223,17 +223,25 @@ static esp_err_t get_coredump(httpd_req_t *req)
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
 }
 
+// Leads to the page. On the setup network everything does: a phone asks for some
+// address of its maker's, and opens the page when it is sent elsewhere.
+static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t error)
+{
+    char url[40];
+    bool lost = pet_net_setup_url(httpd_req_to_sockfd(req), url, sizeof(url));
+    if (!lost && !strcmp(req->uri, "/")) {
+        strcpy(url, "/pet");
+        lost = true;
+    }
+    if (!lost || req->method != HTTP_GET) return send_error(req, "404 Not Found", "not found");
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", url);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, NULL, 0);
+}
+
 esp_err_t pet_http_start(void)
 {
-    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
-    c.stack_size = CONFIG_PET_HTTP_STACK;
-    c.uri_match_fn = httpd_uri_match_wildcard;
-    c.max_uri_handlers = 40 + CONFIG_PET_HTTP_APP_ROUTES;
-    c.max_open_sockets = 5;
-    c.lru_purge_enable = true;
-    ESP_RETURN_ON_ERROR(httpd_start(&s_server, &c), TAG, "start");
-
-    // Before the WiFi library adds its own: its catch-all would win otherwise.
     static const httpd_uri_t routes[] = {
         {.uri = "/pet", .method = HTTP_GET, .handler = get_page},
         {.uri = "/api/pet/info", .method = HTTP_GET, .handler = get_info},
@@ -244,8 +252,16 @@ esp_err_t pet_http_start(void)
         {.uri = "/api/pet/cmd/*", .method = HTTP_POST, .handler = post_cmd},
         {.uri = "/api/pet/ota", .method = HTTP_POST, .handler = post_ota},
     };
+    httpd_config_t c = HTTPD_DEFAULT_CONFIG();
+    c.stack_size = CONFIG_PET_HTTP_STACK;
+    c.uri_match_fn = httpd_uri_match_wildcard;
+    c.max_uri_handlers = sizeof(routes) / sizeof(routes[0]) + CONFIG_PET_HTTP_APP_ROUTES;
+    c.max_open_sockets = 5;
+    c.lru_purge_enable = true;
+    ESP_RETURN_ON_ERROR(httpd_start(&s_server, &c), TAG, "start");
+
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_server, &routes[i]), TAG, "%s", routes[i].uri);
     }
-    return ESP_OK;
+    return httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found);
 }

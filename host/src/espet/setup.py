@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import improv, softap
+from . import softap
 from .device import Device
 from .discover import mdns
 from .errors import EspetError, NotFound
@@ -45,18 +45,6 @@ def _values(cfg: Settings, extra: dict) -> dict:
 def _need_wifi(cfg: Settings) -> None:
     if not cfg.wifi.ssid:
         raise EspetError("no WiFi network given: use --ssid, `espet init`, or ESPET_WIFI_SSID")
-
-
-def over_usb(port: str, cfg: Settings, extra: dict, status: Status = lambda _: None) -> Result:
-    _need_wifi(cfg)
-    with improv.Improv(port) as dev:
-        status(f"Looking for a device on {port}")
-        info = dev.info(timeout=12)  # opening the port may have restarted it
-        status(f"Found {info.id}. Connecting it to {cfg.wifi.ssid}")
-        host = dev.send_wifi(cfg.wifi.ssid, cfg.wifi.password)
-    if not host:
-        host = _find(info.id)
-    return _finish(host, cfg, _values(cfg, extra), status)
 
 
 def over_ap(ssid: str, cfg: Settings, extra: dict, ap_password: str = "", status: Status = lambda _: None) -> Result:

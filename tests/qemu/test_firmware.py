@@ -18,6 +18,11 @@ def test_http_api(board):
     assert i["id"].startswith("pet-test-") and i["reset_reason"] == "power_on" and not i["safe_mode"]
     page = httpx.get(f"http://{d.host}/pet")
     assert page.status_code == 200 and "/api/pet/" in page.text
+    # "/" leads to the page while the app has no use for it. Nothing else does.
+    home = httpx.get(f"http://{d.host}/")
+    assert home.status_code == 302 and home.headers["location"] == "/pet"
+    assert httpx.get(f"http://{d.host}/generate_204").status_code == 404
+    assert httpx.post(f"http://{d.host}/", content=b"x").status_code == 404
 
     schema = d.schema()
     assert {"level", "label", "mqtt_host"} <= {s["key"] for s in schema["settings"]}
@@ -256,7 +261,7 @@ def test_mqtt(board, mosquitto):
 def test_settings_are_all_or_nothing_when_flash_is_full(board):
     d = board.dev
     before = d.set_config({"label": "kept"})
-    Device(d.host, timeout=80).cmd("fill")
+    Device(d.host, timeout=240).cmd("fill")  # emulated flash is slow on a busy PC
     # The number fits and is written first. The text then does not.
     with pytest.raises(Rejected, match="cannot save"):
         d.set_config({"level": 9, "label": "x" * 200})

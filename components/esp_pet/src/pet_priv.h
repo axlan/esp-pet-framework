@@ -25,7 +25,7 @@ bool pet_image_pending(void);
 void pet_note_offline_ota(void);         // image arrived without WiFi
 
 // net
-esp_err_t pet_net_start(httpd_handle_t server);
+esp_err_t pet_net_start(void);
 void pet_net_tick(void);
 const char *pet_net_state(void);
 void pet_net_request_setup(void);
@@ -36,9 +36,10 @@ esp_err_t pet_net_forget(const char *ssid);   // NULL: all
 void pet_net_list(cJSON *array);
 esp_err_t pet_net_scan(cJSON *array);         // takes a few seconds
 void pet_net_info(cJSON *out);
-esp_err_t pet_net_factory_reset(void);
 int pet_net_rssi(void);
 void pet_net_refresh_name(void);
+// If `socket` belongs to someone on the setup network: the address of the page.
+bool pet_net_setup_url(int socket, char *url, size_t len);
 
 // http
 esp_err_t pet_http_start(void);

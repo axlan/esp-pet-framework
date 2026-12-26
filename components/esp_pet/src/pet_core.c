@@ -139,7 +139,6 @@ esp_err_t pet_clear_app(void)
 esp_err_t pet_factory_reset(void)
 {
     ESP_LOGW(TAG, "factory reset");
-    pet_net_factory_reset();
     esp_err_t a = erase_partition(PET_APP_NVS);
     esp_err_t b = erase_partition(NVS_DEFAULT_PART_NAME);
     boot_policy_forget(&s_boot);
@@ -373,9 +372,8 @@ esp_err_t pet_start(const pet_config_t *config)
     err = pet_http_start();
     s.http_ok = err == ESP_OK;
     if (err != ESP_OK) ESP_LOGE(TAG, "HTTP server: %s", esp_err_to_name(err));
-    // Before the WiFi library adds a catch-all, after which no route can be added.
     if (s.http_ok && !s.safe_mode && s.cfg.on_http) s.cfg.on_http(pet_http_server());
-    err = pet_net_start(pet_http_server());
+    err = pet_net_start();
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi: %s", esp_err_to_name(err));
     // This image came through the setup network. Open it again, so that the
     // image can be confirmed and whoever sent it can see the result.
