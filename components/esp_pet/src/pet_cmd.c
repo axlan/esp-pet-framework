@@ -13,7 +13,7 @@
 #include "policy/json_depth.h"
 
 static const char *TAG = "pet_cmd";
-#define N_BUILTIN_MAX 16
+#define N_BUILTIN_MAX 20
 #define MAX_JSON_DEPTH 10
 static const pet_command_t *s_cmds[N_BUILTIN_MAX + CONFIG_PET_MAX_COMMANDS];
 static int s_count;
@@ -85,6 +85,8 @@ static cJSON *coerce(cJSON *args, cJSON *v, pet_type_t t)
     return n;
 }
 
+static esp_err_t cmd_config_set(const cJSON *args, cJSON *result, void *ctx);
+
 esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, size_t err_len)
 {
     const pet_command_t *c = find(name);
@@ -96,7 +98,9 @@ esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, s
         snprintf(err, err_len, "not available in safe mode");
         return ESP_ERR_INVALID_STATE;
     }
-    for (cJSON *v = args->child; v; v = v->next) {
+    // Its arguments are the settings, which it checks itself.
+    bool check = c->handler != cmd_config_set;
+    for (cJSON *v = check ? args->child : NULL; v; v = v->next) {
         if (!v->string || v->string[0] == '_') continue;  // reserved, e.g. _id
         const pet_arg_t *a = NULL;
         for (size_t i = 0; i < c->arg_count; i++) {
@@ -124,6 +128,28 @@ esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, s
         snprintf(err, err_len, "%s", cJSON_IsString(e) ? e->valuestring : esp_err_to_name(res));
     }
     return res;
+}
+
+cJSON *pet_cmd_reply(const char *name, const char *text, size_t len)
+{
+    cJSON *args = len ? pet_parse_json(text, len) : cJSON_CreateObject();
+    cJSON *reply = cJSON_CreateObject(), *result = cJSON_CreateObject();
+    char err[96];
+    esp_err_t res = ESP_ERR_INVALID_ARG;
+    if (cJSON_IsObject(args)) res = pet_cmd_run(name, args, result, err, sizeof(err));
+    else snprintf(err, sizeof(err), "expected a JSON object");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(args, "_id");
+    if (id) cJSON_AddItemToObject(reply, "_id", cJSON_Duplicate(id, false));
+    cJSON_AddStringToObject(reply, "cmd", name);
+    cJSON_AddBoolToObject(reply, "ok", res == ESP_OK);
+    if (res == ESP_OK) {
+        cJSON_AddItemToObject(reply, "result", result);
+    } else {
+        cJSON_AddStringToObject(reply, "error", err);
+        cJSON_Delete(result);
+    }
+    cJSON_Delete(args);
+    return reply;
 }
 
 void pet_cmd_schema(cJSON *out)
@@ -199,6 +225,31 @@ HANDLER(cmd_identify)
     if (!pet_cfg()->on_identify) return ESP_ERR_NOT_SUPPORTED;
     pet_cfg()->on_identify();
     return ESP_OK;
+}
+
+HANDLER(cmd_info)
+{
+    pet_info_json(result);
+    return ESP_OK;
+}
+
+HANDLER(cmd_config_get)
+{
+    pet_config_values(result);
+    return ESP_OK;
+}
+
+HANDLER(cmd_config_set)
+{
+    cJSON *patch = cJSON_Duplicate(args, true);
+    if (!patch) return ESP_ERR_NO_MEM;
+    cJSON_DeleteItemFromObjectCaseSensitive(patch, "_id");  // belongs to the request
+    char err[96];
+    esp_err_t res = pet_config_patch(patch, err, sizeof(err));
+    cJSON_Delete(patch);
+    if (res != ESP_OK) cJSON_AddStringToObject(result, "error", err);
+    else pet_config_values(result);
+    return res;
 }
 
 HANDLER(cmd_wifi_list)
@@ -292,6 +343,9 @@ static const pet_command_t BUILTIN[] = {
     CMD("factory-reset", "Erase everything and restart", cmd_factory_reset),
     CMD("open-setup", "Open the setup access point for 10 minutes", cmd_open_setup),
     CMD("identify", "Make the device show itself", cmd_identify),
+    CMD("info", "Show the device's status", cmd_info),
+    CMD("config-get", "Show settings", cmd_config_get),
+    CMD("config-set", "Change settings, given as key=value", cmd_config_set),
     CMD("wifi-list", "List saved networks", cmd_wifi_list),
     CMD("wifi-scan", "Search for networks", cmd_wifi_scan),
     CMDA("wifi-add", "Save a network", cmd_wifi_add, ADD_ARGS),

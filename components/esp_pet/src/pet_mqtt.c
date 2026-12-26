@@ -146,25 +146,9 @@ static bool topic_match(const char *f, const char *t)
 
 static void run_command(const char *name, const char *data, size_t len)
 {
-    cJSON *args = len ? pet_parse_json(data, len) : cJSON_CreateObject();
-    cJSON *reply = cJSON_CreateObject(), *result = cJSON_CreateObject();
-    char err[96];
-    esp_err_t res = ESP_ERR_INVALID_ARG;
-    if (cJSON_IsObject(args)) res = pet_cmd_run(name, args, result, err, sizeof(err));
-    else snprintf(err, sizeof(err), "expected a JSON object");
-    const cJSON *id = cJSON_GetObjectItemCaseSensitive(args, "_id");
-    if (id) cJSON_AddItemToObject(reply, "_id", cJSON_Duplicate(id, false));
-    cJSON_AddStringToObject(reply, "cmd", name);
-    cJSON_AddBoolToObject(reply, "ok", res == ESP_OK);
-    if (res == ESP_OK) {
-        cJSON_AddItemToObject(reply, "result", result);
-    } else {
-        cJSON_AddStringToObject(reply, "error", err);
-        cJSON_Delete(result);
-    }
+    cJSON *reply = pet_cmd_reply(name, data, len);
     pet_mqtt_publish_json("resp", reply, false);
     cJSON_Delete(reply);
-    cJSON_Delete(args);
 }
 
 static void dispatch(const char *topic, const char *data, size_t len, bool retained)

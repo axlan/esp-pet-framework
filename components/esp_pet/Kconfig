@@ -105,6 +105,20 @@ menu "ESP Pet framework"
         int "Largest MQTT message to accept"
         default 8192
 
+    config PET_SERIAL
+        bool "Accept commands on the serial console"
+        depends on ESP_CONSOLE_UART || ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+        default n
+        help
+            For `espet setup --port` and other commands over a cable. The app
+            must not read the console port itself. Anyone with access to the
+            port can then change settings.
+
+    config PET_SERIAL_STACK
+        int "Serial command task stack size"
+        depends on PET_SERIAL
+        default 6144
+
     config PET_TASK_STACK
         int "Supervisor task stack size"
         default 4096

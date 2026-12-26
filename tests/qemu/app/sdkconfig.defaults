@@ -11,3 +11,6 @@ CONFIG_PET_HEALTHY_AFTER_S=40
 CONFIG_PET_SAFE_MODE_RETRY_S=3600
 # Emulated flash is slow, and this reads the whole dump at every boot.
 CONFIG_ESP_COREDUMP_CHECK_BOOT=n
+
+# For `espet setup --port`: commands over the USB cable.
+CONFIG_PET_SERIAL=y

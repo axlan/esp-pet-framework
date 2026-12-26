@@ -12,6 +12,7 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -62,6 +63,7 @@ class Board:
         self.folder = folder
         self.flash = folder / "flash.bin"
         self.port = free_port()
+        self.serial = ""
         self.name = f"espet-qemu-{uuid.uuid4().hex[:8]}"
         self.log_path = folder / "serial.log"
         self.proc: subprocess.Popen | None = None
@@ -79,19 +81,49 @@ class Board:
 
     def power_on(self) -> None:
         qemu = (
-            "exec /opt/esp/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa -M esp32 -m 4M -nographic"
+            "exec /opt/esp/tools/qemu-xtensa/*/qemu/bin/qemu-system-xtensa -M esp32 -m 4M -display none -monitor none -serial stdio"
             " -drive file=flash.bin,if=mtd,format=raw,cache=unsafe -drive file=efuse.bin,if=none,format=raw,id=efuse"
             " -global driver=nvram.esp32.efuse,property=drive,value=efuse"
             " -global driver=timer.esp32.timg,property=wdt_disable,value=true"
             f"{self.extra} -nic user,model=open_eth,hostfwd=tcp:127.0.0.1:{self.port}-:80"
         )
-        with self.log_path.open("ab") as log:
-            self.proc = subprocess.Popen(
-                ["docker", "run", "--rm", "--init", "--name", self.name, "--network", "host",
-                 "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{self.folder}:/w", "-w", "/w",
-                 "--entrypoint", "bash", IDF, "-c", qemu],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            )  # fmt: skip
+        self.proc = subprocess.Popen(
+            ["docker", "run", "-i", "--rm", "--init", "--name", self.name, "--network", "host",
+             "-u", f"{os.getuid()}:{os.getgid()}", "-v", f"{self.folder}:/w", "-w", "/w",
+             "--entrypoint", "bash", IDF, "-c", qemu],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
+        )  # fmt: skip
+        self._share_serial(self.proc)
+
+    def _share_serial(self, proc: subprocess.Popen) -> None:
+        """Logs the serial port, and serves it to one client at a time."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.serial = f"socket://127.0.0.1:{server.getsockname()[1]}"
+        client: list[socket.socket] = []
+
+        def output() -> None:
+            with self.log_path.open("ab", buffering=0) as log:
+                while data := proc.stdout.read(4096):
+                    log.write(data)
+                    for c in client[-1:]:
+                        try:
+                            c.sendall(data)
+                        except OSError:
+                            pass
+            server.close()
+
+        def input() -> None:
+            while True:
+                try:
+                    client[:] = [server.accept()[0]]
+                    while data := client[0].recv(4096):
+                        proc.stdin.write(data)
+                except OSError:
+                    if proc.poll() is not None:
+                        return
+
+        for f in (output, input):
+            threading.Thread(target=f, daemon=True).start()
 
     def power_off(self) -> None:
         if self.proc:

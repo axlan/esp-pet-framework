@@ -37,7 +37,19 @@ def scan() -> list[str]:
     if not available():
         return []
     out = _nmcli("-t", "-f", "SSID", "dev", "wifi", "list", "--rescan", "yes")
-    return sorted({s for line in out.splitlines() if SSID.match(s := _fields(line)[0])})
+    found = sorted({s for line in out.splitlines() if SSID.match(s := _fields(line)[0])})
+    # Without permission to scan, nmcli lists old results and reports no error.
+    if not found and not _may_scan():
+        raise EspetError("NetworkManager does not let this session search for WiFi networks. Run this from the desktop, or as root.")
+    return found
+
+
+def _may_scan() -> bool:
+    for line in _nmcli("-t", "-f", "PERMISSION,VALUE", "general", "permissions").splitlines():
+        name, value = _fields(line)
+        if name == "org.freedesktop.NetworkManager.wifi.scan":
+            return value == "yes"
+    return True
 
 
 def _active_wifi() -> str | None:

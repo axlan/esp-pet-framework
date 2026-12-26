@@ -1,7 +1,11 @@
 if(CONFIG_PET_NET_QEMU)
-    set(net "src/pet_net_qemu.c")
+    set(optional "src/pet_net_qemu.c")
 else()
-    set(net "src/pet_net.c" "src/pet_setup.c")
+    set(optional "src/pet_net.c" "src/pet_setup.c")
+endif()
+
+if(CONFIG_PET_SERIAL)
+    list(APPEND optional "src/pet_serial.c")
 endif()
 
 # ESP-IDF 6 moved these to managed components. See idf_component.yml.
@@ -14,14 +18,14 @@ else()
 endif()
 
 idf_component_register(
-    SRCS "src/pet_core.c" ${net} "src/pet_http.c" "src/pet_ota.c" "src/pet_mqtt.c"
+    SRCS "src/pet_core.c" ${optional} "src/pet_http.c" "src/pet_ota.c" "src/pet_mqtt.c"
          "src/pet_ha.c" "src/pet_cmd.c" "src/pet_config.c" "src/pet_health.c"
          "src/policy/net_policy.c" "src/policy/boot_policy.c" "src/policy/json_depth.c"
          "src/policy/conn_policy.c" "src/policy/dns_answer.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES esp_event ${json}
-    PRIV_REQUIRES app_update esp_driver_gpio esp_eth esp_app_format esp_http_client esp_http_server esp_netif
-                  esp_partition esp_timer esp_wifi espcoredump lwip mbedtls ${mqtt} nvs_flash spi_flash
+    PRIV_REQUIRES app_update esp_driver_gpio esp_driver_uart esp_driver_usb_serial_jtag esp_eth
+                  esp_app_format esp_http_client esp_http_server esp_netif esp_partition esp_timer esp_wifi espcoredump lwip mbedtls ${mqtt} nvs_flash spi_flash
     EMBED_TXTFILES "web/index.html"
 )

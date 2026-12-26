@@ -21,6 +21,7 @@ void pet_restart_safe(uint32_t delay_ms);
 void pet_restart_app(uint32_t delay_ms);  // leaves safe mode
 esp_err_t pet_clear_app(void);
 esp_err_t pet_factory_reset(void);
+bool pet_erased(void);                    // by either, and about to restart
 bool pet_image_pending(void);
 void pet_note_offline_ota(void);         // image arrived without WiFi
 
@@ -56,6 +57,9 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len);
 // commands
 // Converts text arguments to their declared types in place.
 esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, size_t err_len);
+// Runs a command given as text. Returns the reply: cmd, ok, and result or error,
+// with the request's _id if it has one. `args`: JSON, or empty for none.
+cJSON *pet_cmd_reply(const char *name, const char *args, size_t len);
 // For anything that came over the network. NULL if invalid or nested too deeply.
 cJSON *pet_parse_json(const char *text, size_t len);
 void pet_cmd_schema(cJSON *out);
@@ -71,6 +75,9 @@ bool pet_mqtt_configured(void);
 void pet_mqtt_subscribe_now(const char *topic, int qos);
 esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool retain);
 void pet_mqtt_shutdown(void);            // announce offline before a restart
+
+// serial
+esp_err_t pet_serial_start(void);
 
 // home assistant
 void pet_ha_on_connected(void);

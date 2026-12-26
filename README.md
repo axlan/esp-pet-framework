@@ -7,7 +7,7 @@ what makes it different:
 - MQTT with Home Assistant discovery
 - Updates over the network that undo themselves if the new firmware is bad
 - Safe mode when the app keeps crashing
-- Typed settings and commands, available over HTTP, MQTT and the command line
+- Typed settings and commands, available over HTTP, MQTT, serial and the command line
 
 `components/esp_pet` is the ESP-IDF component. `host` is `espet`, a command
 line tool and Python library.
@@ -15,8 +15,8 @@ line tool and Python library.
 > **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
 > firmware in an emulator. On an ESP32 board, setup, updates, crash recovery and
 > WiFi recovery have been run against a real access point. Real phones,
-> `espet setup` with a real NetworkManager, the button and other chips have not
-> been tested. See [Testing](#testing).
+> `espet setup` with a real NetworkManager, built-in USB ports, the button and
+> other chips have not been tested. See [Testing](#testing).
 
 ## Quick start
 
@@ -29,12 +29,13 @@ espet init                                     # save your WiFi and broker once
 
 scripts/idf.sh examples/idf_basic build
 PORT=/dev/ttyUSB0 scripts/idf.sh examples/idf_basic flash
-espet setup                                    # joins the device's setup network
+espet setup --port /dev/ttyUSB0
 espet find
 ```
 
-`espet setup` needs a PC with WiFi and NetworkManager (`nmcli`). Otherwise use a
-phone, as described below.
+`--port` needs firmware with `CONFIG_PET_SERIAL=y`, as in this example. Without
+`--port`, `espet setup` joins the device's own setup network, for which the PC
+needs WiFi and NetworkManager (`nmcli`). A phone works too, as described below.
 
 `scripts/idf.sh` also takes a project outside this repository, such as `../my-project`.
 
@@ -123,7 +124,7 @@ to open setup, 10 s to erase everything.
 | Command | Purpose |
 |---|---|
 | `find` | Devices seen by mDNS, MQTT and WiFi scan |
-| `setup [--all]` | Connect new devices, through their setup network |
+| `setup [--all]` | Connect new devices, through their setup network, or a cable with `--port` |
 | `info [--tasks]` | Status, or CPU and stack use per task |
 | `config get / set / reset / schema` | Settings |
 | `cmd <device> [name] [key=value]` | Run a command, or list them |
@@ -132,13 +133,16 @@ to open setup, 10 s to erase everything.
 | `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
 | `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
 
-- A device can be named by any unique part of its ID, or by address.
+- A device can be named by any unique part of its ID, by address, or by serial
+  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump` and
+  `config schema` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
-- `setup` takes this PC off its own WiFi for a moment, and puts it back.
+- `setup` without `--port` takes this PC off its own WiFi for a moment, and puts
+  it back. NetworkManager may allow that only from the desktop, not over SSH.
 - `MQTT_HOSTNAME`, `MQTT_PORT`, `MQTT_USE_TLS`, `MQTT_USERNAME`,
   `MQTT_PASSWORD`, `ESPET_WIFI_SSID` and `ESPET_WIFI_PASSWORD` override the
   saved configuration.
@@ -163,6 +167,15 @@ MQTT:
 | `pet/<id>/cmd/<name>` → `pet/<id>/resp` | JSON arguments. An optional `_id` is returned in the reply |
 | `pet/<project>/release` | `{"version", "url", "sha256"}`, retained |
 
+Serial console, with `CONFIG_PET_SERIAL=y`: a line with a command and its JSON
+arguments, such as `wifi-add {"ssid": "home", "password": "secret"}`. The reply is
+the line that starts with `@pet `. An optional `_id` is returned in it. This works
+from any serial monitor. It costs about 16 KB of flash and 13 KB of RAM, and the
+app must not read the console port itself.
+
+`info`, `config-get` and `config-set` are commands too, so that MQTT and serial can
+do what HTTP does.
+
 mDNS: `_esp-pet._tcp`.
 
 ## Security
@@ -171,6 +184,8 @@ There is **no login**. Use it only on a network you trust:
 
 - Anyone on your network can read settings other than secrets, run commands and
   replace the firmware.
+- With `CONFIG_PET_SERIAL=y`, anyone who can plug in a cable can change settings and
+  run commands.
 - The setup network is open by default, and firmware can be replaced through it
   too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
 - A web page you visit while on the same network cannot use `/api/pet/`: writes

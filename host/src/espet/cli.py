@@ -14,6 +14,7 @@ import typer
 
 from . import discover, release as rel, settings, setup as prov, softap
 from .broker import Broker
+from .cable import SerialDevice, is_port
 from .device import Device
 from .errors import EspetError, NoAnswer, NotFound
 from .image import Image
@@ -24,7 +25,7 @@ wifi_app = typer.Typer(no_args_is_help=True, help="Manage a device's saved netwo
 app.add_typer(config_app, name="config")
 app.add_typer(wifi_app, name="wifi")
 
-DeviceArg = Annotated[str, typer.Argument(help="Device ID, a unique part of it, or an address")]
+DeviceArg = Annotated[str, typer.Argument(help="Device ID, a unique part of it, an address, or a serial port")]
 YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")]
 
 
@@ -72,6 +73,8 @@ def typed(kind: str, name: str, text: str) -> Any:
 
 
 def connect(name: str) -> Device:
+    if is_port(name):
+        return SerialDevice(name)
     return Device(discover.resolve(name).host)
 
 
@@ -81,14 +84,14 @@ def run_command(name: str, command: str, args: dict[str, str], via: str = "auto"
         try:
             dev = connect(name)
             types = {}
-            if args:
+            if args and not is_port(name):  # over a cable, the device converts them
                 known = {c["name"]: c for c in dev.schema()["commands"]}
                 types = {a["name"]: a["type"] for a in known.get(command, {"args": []})["args"]}
             return dev.cmd(command, {k: typed(types.get(k, "string"), k, v) for k, v in args.items()})
         except NoAnswer:
             raise  # it may have run already, so do not send it a second time
         except NotFound:
-            if via == "http" or not settings.load().mqtt.host or discover.looks_like_host(name):
+            if via == "http" or not settings.load().mqtt.host or is_port(name) or discover.looks_like_host(name):
                 raise
             note("Not reachable over HTTP, trying MQTT.")
     cfg = settings.load()
@@ -147,6 +150,7 @@ def find(
 
 @app.command()
 def setup(
+    port: Annotated[Optional[str], typer.Option(help="Serial port of the device")] = None,
     ap: Annotated[Optional[str], typer.Option(help="Setup access point of the device")] = None,
     all_: Annotated[bool, typer.Option("--all", help="Set up every device that needs it")] = False,
     ssid: Annotated[Optional[str], typer.Option(help="WiFi network to join")] = None,
@@ -157,8 +161,8 @@ def setup(
 ) -> None:
     """Connect new devices to WiFi and MQTT.
 
-    Joins their setup access points, so this PC needs WiFi and NetworkManager.
-    Without --ap, looks for them.
+    With --port, over a cable. Otherwise through their setup access points, for
+    which this PC needs WiFi and NetworkManager. Without --ap, looks for them.
     """
     cfg = settings.load()
     if ssid is not None:
@@ -170,20 +174,20 @@ def setup(
     extra: dict[str, Any] = dict(parse_pairs(set_ or []))
     if name:
         extra["name"] = name
-    if sum(map(bool, (ap, all_))) > 1:
-        raise EspetError("use only one of --ap and --all")
+    if sum(map(bool, (port, ap, all_))) > 1:
+        raise EspetError("use only one of --port, --ap and --all")
     if all_ and name:
         raise EspetError("--name would give every device the same name")
 
-    if ap:
-        targets = [ap]
+    if port or ap:
+        targets = [port or ap]
     else:
         note("Looking for devices that need setup")
         targets = [d.id for d in discover.access_points()]
         if not targets:
             hint = "" if softap.available() else (
                 " This PC cannot scan for setup access points (nmcli is not installed)."
-                " To use a phone, join the WiFi network named <project>-<6 digits> and follow the page that opens."
+                " Use --port for a cable. To use a phone, join the WiFi network named <project>-<6 digits> and follow the page that opens."
             )
             raise NotFound("no device in setup mode found." + hint)
         if len(targets) > 1 and not all_:
@@ -192,7 +196,7 @@ def setup(
     results, failed = [], None
     for target in targets:
         try:
-            r = prov.over_ap(target, cfg, extra, ap_password, note)
+            r = prov.over_cable(target, cfg, extra, note) if port else prov.over_ap(target, cfg, extra, ap_password, note)
             results.append({"ok": r.mqtt is not False, "id": r.id, "host": r.host, "mqtt": r.mqtt})
         except EspetError as e:
             failed = e

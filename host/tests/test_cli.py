@@ -215,6 +215,16 @@ def test_scan_reads_escaped_names(monkeypatch):
     assert softap.scan() == ["pcb-map-a1b2c3"]
 
 
+def test_scan_without_permission_says_so(monkeypatch):
+    replies = {"dev": "Home\n", "general": "org.freedesktop.NetworkManager.wifi.scan:auth\n"}
+    monkeypatch.setattr(softap, "available", lambda: True)
+    monkeypatch.setattr(softap, "_nmcli", lambda *a, **k: replies["general" if "general" in a else "dev"])
+    with pytest.raises(EspetError, match="does not let"):
+        softap.scan()
+    replies["general"] = "org.freedesktop.NetworkManager.wifi.scan:yes\n"
+    assert softap.scan() == []
+
+
 def test_setup_without_devices_explains_the_phone_route(monkeypatch, capsys):
     monkeypatch.setattr(softap, "available", lambda: False)
     code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "x")

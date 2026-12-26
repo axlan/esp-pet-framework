@@ -5,6 +5,7 @@
 """
 
 from .broker import Broker
+from .cable import SerialDevice
 from .device import Device
 from .discover import Found, find, resolve
 from .errors import EspetError, NotFound, Rejected, RolledBack
@@ -13,5 +14,5 @@ from .settings import Mqtt, Settings, Wifi
 
 __all__ = [
     "Broker", "Device", "EspetError", "Found", "Image", "Mqtt", "NotFound", "Rejected",
-    "RolledBack", "Settings", "Wifi", "find", "resolve",
+    "RolledBack", "SerialDevice", "Settings", "Wifi", "find", "resolve",
 ]  # fmt: skip

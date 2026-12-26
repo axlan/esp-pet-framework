@@ -96,8 +96,8 @@ typedef struct {
 } pet_arg_t;
 
 // `args` is a validated object: numbers and booleans sent as text have been
-// converted. Add reply fields to `result`. Runs on the HTTP
-// or MQTT task, so return quickly and leave long work to an app task.
+// converted. Add reply fields to `result`. Runs on the HTTP,
+// MQTT or serial task, so return quickly and leave long work to an app task.
 typedef esp_err_t (*pet_command_fn_t)(const cJSON *args, cJSON *result, void *ctx);
 
 // Must stay valid forever: use a static const.

@@ -44,8 +44,8 @@ class Device:
             message = f"HTTP {r.status_code}"
         raise Rejected(message, r.status_code)
 
-    def info(self) -> dict:
-        return self._request("GET", "info").json()
+    def info(self, timeout: float | None = None) -> dict:
+        return self._request("GET", "info", **({"timeout": timeout} if timeout else {})).json()
 
     def schema(self) -> dict:
         return self._request("GET", "schema").json()
@@ -69,7 +69,7 @@ class Device:
         last: Exception | None = None
         while time.monotonic() < deadline:
             try:
-                info = self._request("GET", "info", timeout=4).json()
+                info = self.info(timeout=4)
                 if ready(info):
                     return info
                 last = None

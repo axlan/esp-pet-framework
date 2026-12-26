@@ -7,7 +7,8 @@ import httpx
 import pytest
 from conftest import HOST, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack
+from espet import Device, NotFound, Rejected, RolledBack, SerialDevice
+from espet.errors import NoAnswer
 from espet.release import Server, announce
 
 
@@ -261,7 +262,8 @@ def test_mqtt(board, mosquitto):
 def test_settings_are_all_or_nothing_when_flash_is_full(board):
     d = board.dev
     before = d.set_config({"label": "kept"})
-    Device(d.host, timeout=240).cmd("fill")  # emulated flash is slow on a busy PC
+    d = Device(d.host, timeout=240)  # emulated flash is slow on a busy PC
+    d.cmd("fill")
     # The number fits and is written first. The text then does not.
     with pytest.raises(Rejected, match="cannot save"):
         d.set_config({"level": 9, "label": "x" * 200})
@@ -300,6 +302,64 @@ def test_reconfiguring_mqtt_under_load(board, mosquitto):
         b.publish("pet/pet-test/release", "[" * 4000)
         assert b.cmd(id, "echo", {"value": 8}) == {"value": 8}
     assert board.boots() == 1
+
+
+def test_serial(board):
+    with SerialDevice(board.serial) as d:
+        assert d.info()["id"] == board.dev.info()["id"]
+        assert d.set_config({"level": "55", "label": 'a "b" é'})["app"]["label"] == 'a "b" é'
+        assert d.config() == board.dev.config() and d.config()["app"]["level"] == 55
+        with pytest.raises(Rejected, match="nope: unknown setting"):
+            d.set_config({"nope": 1, "level": 1})
+        assert d.set_config({"level": None})["app"]["level"] == 7
+        with pytest.raises(Rejected, match="expected int"):
+            d.cmd("echo", {"value": "x"})
+        with pytest.raises(Rejected, match="unknown command"):
+            d.cmd("x" * 60)
+        assert d.cmd("echo", {"value": "4"}) == {"value": 4}
+
+        # Long lines, on both sides of the limit. Then junk, and typing by hand.
+        text = "x" * 200
+        for _ in range(20):
+            assert d.set_config({"label": text})["app"]["label"] == text
+        d.serial.write(b"info " + b"x" * 5000 + b"\n\x00\xff\n{}\n  \r\n[[[[\necho {\"value\": 1\n")
+        assert d.cmd("echo", {"value": 5}) == {"value": 5}
+        d.serial.write(b"ecko\x08\x08ho {\"value\":6,\"_id\":\"me\"}\r\n")
+        end = time.monotonic() + 10
+        replies = []
+        while not any(r.get("_id") == "me" for r in replies):
+            assert time.monotonic() < end
+            replies += d._replies()
+        assert next(r for r in replies if r.get("_id") == "me")["result"] == {"value": 6}
+
+        # Replies stay whole while other tasks write to the log.
+        stop = threading.Event()
+        def noise():
+            while not stop.is_set():
+                try:
+                    Device(board.dev.host).cmd("echo", {"value": 1})
+                except NoAnswer:
+                    pass
+        t = threading.Thread(target=noise)
+        t.start()
+        try:
+            for i in range(40):
+                assert d.cmd("echo", {"value": i}) == {"value": i}
+        finally:
+            stop.set()
+            t.join()
+        d.cmd("reboot")
+    board.wait_boot(2)
+    with SerialDevice(board.serial) as d:
+        assert d.config()["app"]["label"] == text
+        d.cmd("factory-reset")
+        with pytest.raises(NoAnswer):  # erased, and about to restart
+            d._call("info", {}, 0.2)
+    # The emulator, unlike a board, crashes on serial input during a restart.
+    board.wait_boot(3)
+    board.wait()
+    with SerialDevice(board.serial) as d:
+        assert d.set_config({"level": 8})["app"] == {"level": 8, "label": "none", "crash_at_start": False, "big": 0}
 
 
 def test_retained_command_is_ignored(board, mosquitto):

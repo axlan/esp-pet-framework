@@ -121,8 +121,13 @@ void pet_restart_safe(uint32_t delay_ms)
 
 void pet_note_offline_ota(void) { s_offline_ota = OFFLINE_OTA_MAGIC; }
 
+static volatile bool s_erased;
+
+bool pet_erased(void) { return s_erased; }
+
 static esp_err_t erase_partition(const char *name)
 {
+    s_erased = true;
     nvs_flash_deinit_partition(name);
     return nvs_flash_erase_partition(name);
 }
@@ -375,6 +380,9 @@ esp_err_t pet_start(const pet_config_t *config)
     if (s.http_ok && !s.safe_mode && s.cfg.on_http) s.cfg.on_http(pet_http_server());
     err = pet_net_start();
     if (err != ESP_OK) ESP_LOGE(TAG, "WiFi: %s", esp_err_to_name(err));
+#if CONFIG_PET_SERIAL
+    pet_serial_start();
+#endif
     // This image came through the setup network. Open it again, so that the
     // image can be confirmed and whoever sent it can see the result.
     if (s.offline_ota) pet_net_request_setup();

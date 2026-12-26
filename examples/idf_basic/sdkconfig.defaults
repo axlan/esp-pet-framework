@@ -3,3 +3,6 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../components/esp_pet/partitions/pet_
 # For `espet info --tasks`. Costs a little CPU; leave out of finished projects.
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+
+# For `espet setup --port`: commands over the USB cable.
+CONFIG_PET_SERIAL=y
