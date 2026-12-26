@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
+#include "esp_idf_version.h"
 #include "esp_wifi.h"
 #include "esp_wifi_config.h"
 #include "freertos/FreeRTOS.h"
@@ -368,7 +369,9 @@ esp_err_t pet_net_scan(cJSON *array)
     wifi_scan_config_t c = {
         .scan_time = {.active = {.min = 120, .max = 150}, .passive = 150},
         .home_chan_dwell_time = 150,
-        .max_scan_ap_num = MAX_SCAN_RESULTS,
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 7)
+        .max_scan_ap_num = MAX_SCAN_RESULTS,  // saves heap
+#endif
     };
     esp_err_t err = esp_wifi_scan_start(&c, true);
     if (err != ESP_OK) return err;

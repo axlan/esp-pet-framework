@@ -32,6 +32,8 @@ espet setup                                    # finds the device on USB
 espet find
 ```
 
+`scripts/idf.sh` also takes a project outside this repository, such as `../my-project`.
+
 After that, no cable:
 
 ```sh
@@ -183,6 +185,9 @@ There is **no login**. Use it only on a network you trust:
 - A confirmed firmware that crashes *before* `pet_start()` needs a USB cable.
 - An existing project needs one USB flash, for the partition table.
 - Flash writes during an update briefly stall both cores.
+- MQTT subscriptions last until restart. If a topic is a setting, call
+  `pet_restart(3000)` in its `on_change`. A shorter delay can lose the reply on a
+  slow link.
 
 ## Testing
 

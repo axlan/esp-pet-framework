@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Runs idf.py in the ESP-IDF Docker image, so no local toolchain is needed.
 #   scripts/idf.sh examples/idf_basic build
+#   scripts/idf.sh ../my-project build      (a project outside this repository)
 #   PORT=/dev/ttyUSB0 scripts/idf.sh examples/idf_basic flash monitor
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-project=$1
+project=$(cd "$root" && cd "$1" && pwd)
 shift
 # The image only lets root write next to its tools, so give it a home of its own.
 home=${XDG_CACHE_HOME:-$HOME/.cache}/esp-pet-idf
 mkdir -p "$home"
 args=(--rm -u "$(id -u):$(id -g)" -e HOME=/home/idf -v "$home:/home/idf"
-      --tmpfs /opt/esp/root_managed_components:mode=1777 -v "$root:$root" -w "$root/$project")
+      --tmpfs /opt/esp/root_managed_components:mode=1777 -v "$root:$root" -w "$project")
+[[ $project/ == "$root"/* ]] || args+=(-v "$project:$project")
 [ -t 0 ] && args+=(-it)
 if [ -n "${PORT:-}" ]; then
   args+=(--device "$PORT" --group-add "$(stat -c %g "$PORT")" -e "ESPPORT=$PORT")
