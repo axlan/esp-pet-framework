@@ -13,6 +13,11 @@
 
 static const char *TAG = "pet_setup";
 
+// With any other length the driver refuses to open the network.
+_Static_assert(sizeof(CONFIG_PET_SETUP_AP_PASSWORD) == 1 ||
+                   (sizeof(CONFIG_PET_SETUP_AP_PASSWORD) > 8 && sizeof(CONFIG_PET_SETUP_AP_PASSWORD) <= 64),
+               "CONFIG_PET_SETUP_AP_PASSWORD must be empty or have 8 to 63 characters");
+
 static esp_netif_t *s_ap;
 static struct udp_pcb *s_dns;  // only for the TCP/IP task
 
