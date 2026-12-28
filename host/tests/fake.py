@@ -15,12 +15,15 @@ class FakeDevice:
         self.delay_cmd = 0
         self.mqtt_works = True
         self.crash = None
+        self.log = b"I (1) a: b\n"
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
-            def _reply(self, status, body):
-                data = json.dumps(body).encode()
+            def _reply(self, status, body, headers={}):
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(status)
+                for k, v in headers.items():
+                    self.send_header(k, v)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -51,6 +54,9 @@ class FakeDevice:
                 "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99,
                 "mqtt": {"configured": configured, "connected": configured and self.mqtt_works},
             }  # fmt: skip
+        if path.startswith("log"):
+            at = int(path.partition("after=")[2] or 0)
+            return 200, self.log[at:], {"X-Pet-Cursor": str(len(self.log)), "X-Pet-Lost": "0"}
         if path == "schema":
             args = [{"name": "value", "type": "int", "help": "", "required": True}]
             return 200, {

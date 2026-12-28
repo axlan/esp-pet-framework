@@ -63,6 +63,11 @@ class Device:
     def coredump(self) -> bytes:
         return self._request("GET", "coredump", timeout=60).content
 
+    def log(self, cursor: str = "") -> tuple[str, str, int]:
+        """Log text since `cursor`, the new cursor, and how many bytes were missed in between."""
+        r = self._request("GET", "log", params={"after": cursor} if cursor else {})
+        return r.content.decode(errors="replace"), r.headers["X-Pet-Cursor"], int(r.headers["X-Pet-Lost"])
+
     def wait(self, ready: Callable[[dict], bool], timeout: float, interval: float = 1.0) -> dict:
         """Polls info until `ready` accepts it. The device may be away meanwhile."""
         deadline = time.monotonic() + timeout

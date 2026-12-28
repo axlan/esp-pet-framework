@@ -223,6 +223,33 @@ static esp_err_t get_coredump(httpd_req_t *req)
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
 }
 
+#if CONFIG_PET_LOG
+// Without a query, everything kept. ?after=<X-Pet-Cursor of an earlier reply>
+// continues there.
+static esp_err_t get_log(httpd_req_t *req)
+{
+    char query[48], after[24], cursor[24], lost_text[12];
+    unsigned boot, at;
+    uint32_t pos = 0, lost;
+    bool more = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+                httpd_query_key_value(query, "after", after, sizeof(after)) == ESP_OK &&
+                sscanf(after, "%8x-%u", &boot, &at) == 2 && boot == pet_boot_id();
+    if (more) pos = at;
+    char *text = malloc(pet_log_size());
+    if (!text) return httpd_resp_send_500(req);
+    size_t len = pet_log_read(&pos, text, &lost);
+    snprintf(cursor, sizeof(cursor), "%08x-%u", (unsigned)pet_boot_id(), (unsigned)pos);
+    snprintf(lost_text, sizeof(lost_text), "%u", more ? (unsigned)lost : 0);
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "X-Pet-Cursor", cursor);
+    httpd_resp_set_hdr(req, "X-Pet-Lost", lost_text);
+    esp_err_t err = httpd_resp_send(req, text, len);
+    free(text);
+    return err;
+}
+#endif
+
 // Leads to the page. On the setup network everything does: a phone asks for some
 // address of its maker's, and opens the page when it is sent elsewhere.
 static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t error)
@@ -249,6 +276,9 @@ esp_err_t pet_http_start(void)
         {.uri = "/api/pet/config", .method = HTTP_GET, .handler = get_config},
         {.uri = "/api/pet/config", .method = HTTP_PATCH, .handler = patch_config},
         {.uri = "/api/pet/coredump", .method = HTTP_GET, .handler = get_coredump},
+#if CONFIG_PET_LOG
+        {.uri = "/api/pet/log", .method = HTTP_GET, .handler = get_log},
+#endif
         {.uri = "/api/pet/cmd/*", .method = HTTP_POST, .handler = post_cmd},
         {.uri = "/api/pet/ota", .method = HTTP_POST, .handler = post_ota},
     };

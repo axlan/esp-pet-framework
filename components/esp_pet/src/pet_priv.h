@@ -13,6 +13,7 @@ const pet_config_t *pet_cfg(void);
 const char *pet_version(void);
 uint32_t pet_now_ms(void);               // wraps after 49 days
 uint32_t pet_uptime_s(void);
+uint32_t pet_boot_id(void);              // differs on every boot
 void pet_wake(void);                     // run the supervisor now
 void pet_post(pet_event_t id, const void *data, size_t len);
 void pet_info_json(cJSON *out);
@@ -30,6 +31,13 @@ bool pet_crash_saved(void);
 esp_err_t pet_crash_json(cJSON *out);    // ESP_ERR_NOT_FOUND if there is none
 void pet_crash_publish(void);            // or removes it from the broker
 esp_err_t pet_crash_clear(void);
+
+// log
+void pet_log_init(void);
+void pet_log_configure(void);            // apply the setting
+size_t pet_log_size(void);
+// Text written after *pos, up to pet_log_size(). See text_ring_read().
+size_t pet_log_read(uint32_t *pos, char *out, uint32_t *lost);
 
 // net
 esp_err_t pet_net_start(void);

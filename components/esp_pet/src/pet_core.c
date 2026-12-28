@@ -69,6 +69,7 @@ const char *pet_id(void) { return s.id; }
 bool pet_in_safe_mode(void) { return s.safe_mode; }
 bool pet_image_pending(void) { return s.pending_image; }
 uint32_t pet_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+uint32_t pet_boot_id(void) { return s.boot_id; }
 uint32_t pet_uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
 
 const char *pet_version(void)
@@ -328,6 +329,9 @@ esp_err_t pet_start(const pet_config_t *config)
 {
     if (s.started) return ESP_ERR_INVALID_STATE;
     if (!config) return ESP_ERR_INVALID_ARG;
+#if CONFIG_PET_LOG
+    pet_log_init();
+#endif
     // Updates are matched by the name in the image, so there can be only one.
     const char *built_as = esp_app_get_description()->project_name;
     if (config->project && strcmp(config->project, built_as)) {
@@ -360,6 +364,9 @@ esp_err_t pet_start(const pet_config_t *config)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
 
     pet_config_load();
+#if CONFIG_PET_LOG
+    pet_log_configure();
+#endif
     pet_cmd_register_builtin();
     pet_mqtt_init();
 

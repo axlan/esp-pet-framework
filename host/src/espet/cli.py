@@ -13,7 +13,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 
-from . import builds, crash as crashes, discover, release as rel, settings, setup as prov, softap
+from . import builds, crash as crashes, discover, log as logs, release as rel, settings, setup as prov, softap
 from .broker import Broker
 from .cable import SerialDevice, is_port
 from .device import Device
@@ -384,6 +384,62 @@ def release(
                 rel.withdraw(b, img.project)
 
 
+def crashed_elf(build: str, given: Path | None, required: bool) -> Path | None:
+    if given and not builds.matches(given, build):
+        raise EspetError(f"{given} is not the firmware that crashed, which is build {build}")
+    elf = given or builds.find(build)
+    if not elf and required:
+        raise EspetError(f"no ELF file of build {build} is archived here. Use --elf")
+    return elf
+
+
+@app.command()
+def log(
+    device: DeviceArg,
+    follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until interrupted")] = False,
+    crash: Annotated[bool, typer.Option("--crash", help="What was logged before the last crash")] = False,
+    elf: Annotated[Optional[Path], typer.Option(help="With --crash: ELF file of the firmware that crashed", exists=True, dir_okay=False)] = None,
+) -> None:
+    """Show the last lines a device logged.
+
+    The setting `log_esp` selects how much of it is kept.
+    """
+    if is_port(device):
+        raise EspetError("over a cable, use a serial monitor")
+    if follow and crash or elf and not crash:
+        raise EspetError("--elf goes with --crash, and --follow without it")
+    dev = connect(device)
+    if crash:
+        file = crashed_elf(dev.cmd("crash-info")["build_id"], elf, required=True)
+        text = logs.from_dump(file.read_bytes(), dev.coredump())
+        emit({"log": text}, text.rstrip("\n"))
+        return
+    text, cursor, _ = dev.log()
+    if not follow:
+        emit({"log": text}, text.rstrip("\n"))
+        return
+    reachable = True
+    try:
+        while True:
+            if text:
+                print(json.dumps({"log": text}) if Out.json else text, end="\n" if Out.json else "", flush=True)
+            time.sleep(0.5)
+            text = ""
+            try:
+                text, cursor, lost = dev.log(cursor)
+                if lost:
+                    note(f"... {lost} bytes were overwritten before they could be read")
+                if not reachable:
+                    note("... connected again")
+                reachable = True
+            except NotFound as e:
+                if reachable:
+                    note(f"... {e}")
+                reachable = False
+    except KeyboardInterrupt:
+        pass
+
+
 @app.command()
 def crash(
     device: DeviceArg,
@@ -411,12 +467,8 @@ def crash(
         emit(None, "No crash saved.")
         return
     build = c["build_id"]
-    if elf and not builds.matches(elf, build):
-        raise EspetError(f"{elf} is not the firmware that crashed, which is build {build}")
-    elf = elf or builds.find(build)
+    elf = crashed_elf(build, elf, required=full)
     if full:
-        if not elf:
-            raise EspetError(f"no ELF file of build {build} is archived here. Use --elf")
         dev = connect(device)
         with tempfile.TemporaryDirectory() as tmp:
             dump = Path(tmp) / "core.bin"

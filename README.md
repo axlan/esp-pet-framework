@@ -132,11 +132,12 @@ to open setup, 10 s to erase everything.
 | `ota fw.bin -d <device>`, or `--all` | Update one device, or all of the project |
 | `release fw.bin --serve` | Offer an update through Home Assistant |
 | `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
+| `log [-f]`, `log --crash` | Last log lines, or those before the last crash |
 | `crash [--full]`, `crash --clear` | Where the last crash was, or every task at that moment |
 | `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
 
 - A device can be named by any unique part of its ID, by address, or by serial
-  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`,
+  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`, `log`,
   `crash --full` and `config schema` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
@@ -144,6 +145,9 @@ to open setup, 10 s to erase everything.
   copy in `~/.local/share/espet/builds` (or `$ESPET_BUILDS`), the last 30 per project.
   For firmware flashed over USB, use `--elf build/my-lamp.elf`. It runs the tools of
   an activated ESP-IDF, or else those in the Docker image.
+- `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`). To make it reach
+  further back, keep only warnings with `espet config set <device> log_esp=2`, or
+  nothing with 0. The console still shows everything.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
@@ -160,6 +164,7 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 | Request | |
 |---|---|
 | `GET info`, `schema`, `config`, `coredump` | |
+| `GET log` | Last log lines, as text. `?after=` with the `X-Pet-Cursor` of an earlier reply returns only what is new |
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
 | `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |
@@ -198,6 +203,8 @@ There is **no login**. Use it only on a network you trust:
 - A web page you visit while on the same network cannot use `/api/pet/`: writes
   need a header that browsers do not send across sites.
 - MQTT passwords and WiFi keys are not encrypted in flash.
+- The log can be read by anyone on your network. Do not log secrets, or set
+  `CONFIG_PET_LOG=n`.
 
 ## Limits
 

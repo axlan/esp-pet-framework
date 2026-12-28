@@ -7,7 +7,7 @@ import httpx
 import pytest
 from conftest import BUILD, HOST, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash
+from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, log
 from espet.errors import NoAnswer
 from espet.release import Server, announce
 
@@ -221,6 +221,15 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
         d.cmd("crash-info")
     d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
     board.wait(lambda i: i["mqtt"]["connected"])
+    text, cursor, _ = d.log()
+    assert "pet: pet-test-" in text and "pet_mqtt: connected\n" in text and "\033" not in text
+    d.cmd("echo", {"value": 1})
+    assert d.log(cursor)[0].endswith("pet_cmd: running echo\n") and len(d.log(cursor)[0]) < 100
+    d.set_config({"log_esp": 2})
+    cursor = d.log()[1]
+    d.cmd("echo", {"value": 1})
+    assert "running echo" not in d.log(cursor)[0]
+    d.set_config({"log_esp": 3})
     d.cmd("crash")
     board.wait_boot(2)
     board.wait(lambda i: i["mqtt"]["connected"])
@@ -230,6 +239,9 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
     dump = board.folder / "core.bin"
     dump.write_bytes(d.coredump())
     text = crash.report(elf, dump, i["chip"])
+    before = log.from_dump(elf.read_bytes(), dump.read_bytes())
+    assert before.endswith("pet_cmd: running crash\n") and "SAFE" not in before
+    assert d.log(cursor)[2] == 0 and "last reset: panic" in d.log(cursor)[0]  # a new start, not a gap
     assert "crash_task" in text and "esp_pet" in text
 
     def retained() -> dict | None:

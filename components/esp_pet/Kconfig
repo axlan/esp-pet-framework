@@ -119,6 +119,39 @@ menu "ESP Pet framework"
         depends on PET_SERIAL
         default 6144
 
+    config PET_LOG
+        bool "Keep the last log lines in RAM"
+        default y
+        help
+            For `espet log`, and to see what was logged before a crash.
+
+    config PET_LOG_SIZE
+        int "Log buffer size in bytes, a power of two"
+        depends on PET_LOG
+        default 4096
+        range 1024 65536
+        help
+            It is part of every core dump, which has 64 KB in the 4 MB partition
+            table and needs about 20 KB for other things.
+
+    config PET_LOG_ESP_LEVEL
+        int "ESP-IDF log lines to keep (0: none, 1: errors ... 5: verbose)"
+        depends on PET_LOG
+        default 3
+        range 0 5
+        help
+            Default of the setting `log_esp`, and in use until settings are
+            loaded. A lower level makes the buffer reach further back. Lines
+            still appear on the console.
+
+    config PET_LOG_ESP_LINE
+        int "Longest log line to keep"
+        depends on PET_LOG
+        default 120
+        range 40 240
+        help
+            Longer lines are cut. Every task that logs needs this much more stack.
+
     config PET_TASK_STACK
         int "Supervisor task stack size"
         default 4096

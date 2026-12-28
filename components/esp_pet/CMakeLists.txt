@@ -8,6 +8,10 @@ if(CONFIG_PET_SERIAL)
     list(APPEND optional "src/pet_serial.c")
 endif()
 
+if(CONFIG_PET_LOG)
+    list(APPEND optional "src/pet_log.c" "src/policy/text_ring.c")
+endif()
+
 # ESP-IDF 6 moved these to managed components. See idf_component.yml.
 if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
     set(json espressif__cjson)

@@ -20,6 +20,12 @@ static void name_changed(const char *key)
     pet_ha_refresh();
 }
 
+#if CONFIG_PET_LOG
+static void log_changed(const char *key) { pet_log_configure(); }
+#define TEXT_(x) #x
+#define TEXT(x) TEXT_(x)
+#endif
+
 static const pet_setting_t BUILTIN[] = {
     {.key = "name", .type = PET_STRING, .help = "Friendly name", .def = "", .max = 63, .on_change = name_changed},
     {.key = "mqtt_host", .type = PET_STRING, .help = "MQTT broker (empty: MQTT off)", .def = CONFIG_PET_MQTT_HOST, .max = 127, .on_change = mqtt_changed},
@@ -28,6 +34,9 @@ static const pet_setting_t BUILTIN[] = {
     {.key = "mqtt_user", .type = PET_STRING, .help = "MQTT user name", .def = "", .max = 127, .on_change = mqtt_changed},
     {.key = "mqtt_pass", .type = PET_STRING, .help = "MQTT password", .def = "", .max = 127, .secret = true, .on_change = mqtt_changed},
     {.key = "ha_prefix", .type = PET_STRING, .help = "Home Assistant discovery prefix (empty: off)", .def = "homeassistant", .max = 63, .on_change = mqtt_changed},
+#if CONFIG_PET_LOG
+    {.key = "log_esp", .type = PET_INT, .help = "ESP-IDF log lines to keep (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
+#endif
 };
 #define N_BUILTIN (sizeof(BUILTIN) / sizeof(BUILTIN[0]))
 
