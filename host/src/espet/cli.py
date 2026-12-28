@@ -347,7 +347,7 @@ def firmware_elf(build: str, given: Path | None, required: bool) -> Path | None:
         raise EspetError(f"{given} is not the firmware in question, which is build {build}")
     elf = given or builds.find(build)
     if not elf and required:
-        raise EspetError(f"no ELF file of build {build} is archived here. Use --elf")
+        raise EspetError(f"no ELF file of build {build} is archived here. Use --elf, or run this in the folder of the project if it was built last")
     return elf
 
 
@@ -459,7 +459,8 @@ def crash(
     """Show where the last crash was.
 
     The ELF file is found by itself for firmware installed with `espet ota` or
-    `espet release` from this PC.
+    `espet release` from this PC, and for the last build of the project in the
+    current folder.
     """
     if clear:
         if full or elf:
@@ -492,7 +493,7 @@ def crash(
         except EspetError as e:
             note(f"warning: {e}")
     else:
-        note(f"note: no ELF file of build {build} is archived here, so these are only addresses. Use --elf")
+        note(f"note: no ELF file of build {build} is archived here, so these are only addresses. Use --elf, or run this in the folder of the project")
     rows = [["build", build], ["task", c["task"]], ["reason", c.get("reason") or f"exception {c['cause']}, address {c['address']}"]]
     emit({**c, "lines": lines}, "\n".join([table(rows), "", *lines]))
 

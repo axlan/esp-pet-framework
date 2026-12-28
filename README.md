@@ -193,9 +193,13 @@ this only on a network you trust. From another PC, forwarding the port is safer:
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
 - `crash` needs the ELF file of the firmware that crashed. `ota` and `release` keep a
-  copy in `~/.local/share/espet/builds` (or `$ESPET_BUILDS`), the last 30 per project.
-  For firmware flashed over USB, use `--elf build/my-lamp.elf`. It runs the tools of
-  an activated ESP-IDF, or else those in the Docker image.
+  copy in `~/.local/share/espet/builds`: the last 30 per project, and those that a
+  device ran when `espet` last asked it. For firmware flashed over USB, run `espet info`
+  in the project's folder before you build again, or use `--elf build/my-lamp.elf`. It
+  runs the tools of an activated ESP-IDF, or else those in the Docker image.
+- To share these files between PCs, or back them up, set `ESPET_BUILDS` to a folder on
+  a network drive. Keep it private: ELF files contain any password compiled in.
+  `devices` in there lists what is in use. Delete the file of a device that is gone.
 - `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`). To make it reach
   further back, keep only warnings with `espet config set <device> log_esp=2`, or
   nothing with 0. The console still shows everything.

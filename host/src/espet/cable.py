@@ -9,6 +9,7 @@ import time
 
 import serial
 
+from . import builds
 from .device import Device
 from .errors import EspetError, NoAnswer, NotFound, Rejected
 
@@ -108,7 +109,9 @@ class SerialDevice(Device):
         return self._call(name, args or {}, timeout or self.timeout)
 
     def info(self, timeout: float | None = None) -> dict:
-        return self.cmd("info", timeout=timeout)
+        info = self.cmd("info", timeout=timeout)
+        builds.seen(info)
+        return info
 
     def config(self) -> dict:
         return self.cmd("config-get")

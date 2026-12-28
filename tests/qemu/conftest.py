@@ -30,6 +30,11 @@ FLASH_SIZE = 4 * 1024 * 1024
 HOST = "10.0.2.2"  # this PC, as seen from inside QEMU
 
 
+@pytest.fixture(autouse=True, scope="session")
+def builds_folder(tmp_path_factory):
+    os.environ["ESPET_BUILDS"] = str(tmp_path_factory.mktemp("builds"))  # not among the real devices
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

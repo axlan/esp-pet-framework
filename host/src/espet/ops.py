@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager
 from typing import Any
 
-from . import discover, settings
+from . import builds, discover, settings
 from .broker import Broker
 from .cable import SerialDevice, is_port
 from .device import Device
@@ -48,7 +48,10 @@ def run_command(
             status("Not reachable over HTTP, trying MQTT.")
     with Broker(settings.load().mqtt) as b:
         device = discover.pick(discover.on_broker(b), name)
-        return b.cmd(device.id, command, args)
+        result = b.cmd(device.id, command, args)
+    if command == "info":
+        builds.seen(result)
+    return result
 
 
 def measure_tasks(dev: Device, seconds: float) -> list[dict]:

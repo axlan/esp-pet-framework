@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator
 
 import httpx
 
+from . import builds
 from .errors import EspetError, NoAnswer, NotFound, Rejected, RolledBack
 from .image import Image
 
@@ -68,7 +69,9 @@ class Device:
         raise Rejected(message, r.status_code)
 
     def info(self, timeout: float | None = None) -> dict:
-        return self._request("GET", "info", **({"timeout": timeout} if timeout else {})).json()
+        info = self._request("GET", "info", **({"timeout": timeout} if timeout else {})).json()
+        builds.seen(info)
+        return info
 
     def schema(self) -> dict:
         return self._request("GET", "schema").json()

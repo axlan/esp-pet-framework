@@ -19,6 +19,8 @@ def clean(monkeypatch, tmp_path):
     for v in settings.ENV:
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("ESPET_CONFIG", str(tmp_path / "c" / "config.toml"))
+    monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    monkeypatch.chdir(tmp_path)  # a build in the current folder would be found
 
 
 @pytest.fixture
@@ -268,6 +270,78 @@ def test_builds_are_archived_only_with_their_own_elf(monkeypatch, tmp_path):
     assert builds.find("*") is None and builds.find("../../../x") is None
     assert builds.archive(tmp_path / "fw.bin", Image(b"", "proj", "1", "esp32", "0" * 64, "")) is None
     assert builds.archive(tmp_path / "other.bin", image) is None
+
+
+def app_image(elf: bytes, project: bytes = b"proj") -> bytes:
+    b = bytearray(400)
+    b[0], b[23], b[32:36] = 0xE9, 1, b"\x32\x54\xcd\xab"
+    b[80 : 80 + len(project)] = project
+    b[32 + 144 : 32 + 176] = hashlib.sha256(elf).digest()
+    return bytes(b) + hashlib.sha256(b).digest()
+
+
+def build_id(elf: bytes) -> str:
+    return hashlib.sha256(elf).hexdigest()[:16]
+
+
+@pytest.mark.parametrize("name", ["build/my-lamp", ".pio/build/esp32dev/firmware"])
+def test_a_build_in_the_current_folder_is_found_and_kept(tmp_path, name):
+    path = tmp_path / name
+    path.parent.mkdir(parents=True)
+    path.with_name("ota_data_initial.bin").write_bytes(b"\xff" * 8192)  # not an application
+    path.with_suffix(".elf").write_bytes(b"elf")
+    path.with_suffix(".bin").write_bytes(app_image(b"elf"))
+    assert builds.find(build_id(b"other")) is None
+    kept = tmp_path / "builds" / "proj" / f"{build_id(b'elf')}.elf"
+    builds.seen({"id": "proj-aabbcc", "build_id": build_id(b"elf")})
+    assert kept.exists()  # asking the device is enough
+    kept.unlink()
+    assert builds.find(build_id(b"elf")) == kept
+    path.with_suffix(".elf").write_bytes(b"new")  # half of a new build
+    assert builds.find(build_id(b"elf")) == kept and kept.read_bytes() == b"elf"
+    assert builds.find(build_id(b"new")) is None
+
+
+def test_builds_in_use_are_kept(monkeypatch, tmp_path):
+    monkeypatch.setattr(builds, "KEEP", 1)
+
+    def keep(n):
+        elf = tmp_path / "x.elf"
+        elf.write_bytes(b"%d" % n)
+        os.utime(builds.keep(elf, builds.digest(elf), "proj"), (n, n))
+
+    def there():
+        return [n for n in range(9) if builds.find(build_id(b"%d" % n))]
+
+    def runs(n, id="proj-aabbcc"):
+        builds.seen({"id": id, "build_id": build_id(b"%d" % n)})
+
+    keep(0)
+    runs(0)
+    for n in (1, 2, 3):
+        keep(n)
+    assert there() == [0, 3]
+    runs(3)
+    runs(3)
+    keep(4)
+    keep(5)
+    assert there() == [0, 3, 5]  # what it ran before is still in use
+    runs(5)
+    keep(6)
+    keep(7)
+    assert there() == [3, 5, 7]
+    builds.seen({"id": "../evil", "build_id": build_id(b"0")})
+    builds.seen({"id": "proj-aabbcc", "build_id": "no hash"})
+    builds.seen({})
+    assert [p.name for p in (tmp_path / "builds" / "devices").iterdir()] == ["proj-aabbcc"]
+
+
+def test_asking_a_device_notes_its_build(monkeypatch, capsys, dev, tmp_path):
+    assert run(monkeypatch, capsys, "info", dev.host)[0] == 0
+    assert builds.in_use() == {"0123456789abcdef"}
+    monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "file" / "x"))
+    (tmp_path / "file").write_text("")  # so nothing can be saved there
+    assert run(monkeypatch, capsys, "info", dev.host)[0] == 0
 
 
 def test_crash(monkeypatch, capsys, dev, tmp_path):
