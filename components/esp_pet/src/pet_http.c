@@ -325,7 +325,7 @@ static esp_err_t get_trace(httpd_req_t *req)
     enum { ROOM = CONFIG_PET_TRACE_SIZE < 4096 ? CONFIG_PET_TRACE_SIZE : 4096 };  // the rest with the next request
     uint32_t from = 0;
     bool more = continues(req, &from);
-    pet_trace_part_t *part = malloc(sizeof(*part) + ROOM);
+    pet_record_part_t *part = malloc(sizeof(*part) + ROOM);
     if (!part) return httpd_resp_send_500(req);
     size_t len = pet_trace_read(more, from, part, ROOM);
     httpd_resp_set_type(req, "application/octet-stream");

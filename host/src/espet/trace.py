@@ -1,4 +1,4 @@
-"""Decodes what pet_trace.c records, and writes it for ui.perfetto.dev."""
+"""Decodes what pet_record.c records, and writes it for ui.perfetto.dev."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ KINDS = {VALUE: "value", BEGIN: "begin", END: "end", TEXT: "log", SWITCH: "switc
 TASKS, NAME = 31, 16
 INTERRUPT = TASKS
 DAMAGED = "the trace is damaged"
-PART = struct.Struct(f"<4sIIIQ{TASKS * NAME}s")  # pet_trace_part_t
+PART = struct.Struct(f"<4sIIIQ{TASKS * NAME}s")  # pet_record_part_t
 RING = struct.Struct("<IIQQ")  # trace_ring_t
 
 
@@ -154,9 +154,10 @@ def from_dump(firmware: bytes, dump: bytes) -> list[Event]:
     """What was recorded before a crash."""
     elf, core = Elf(firmware), Elf(dump)
     decoder = Decoder(elf)
-    data, names = variable(elf, core, "pet_trace_buffer"), variable(elf, core, "pet_trace_tasks")
-    if not data or not names:
+    records = variable(elf, core, "pet_trace_records")  # pet_records_t
+    if not records:
         raise EspetError("the core dump has no trace")
+    names, data = records[: TASKS * NAME], records[TASKS * NAME :]
     head, tail, decoder.time, _ = RING.unpack_from(data)
     ring = data[RING.size :]
     size = 1 << (len(ring).bit_length() - 1)  # without padding

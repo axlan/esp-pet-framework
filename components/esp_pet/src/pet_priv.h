@@ -4,6 +4,7 @@
 #include "esp_err.h"
 #include "esp_http_server.h"
 #include "esp_pet.h"
+#include "pet_record.h"
 
 #define PET_API_VERSION 1
 #define PET_APP_NVS "app_nvs"
@@ -40,18 +41,7 @@ size_t pet_log_size(void);
 size_t pet_log_read(uint32_t *pos, char *out, uint32_t *lost);
 
 // trace
-#define PET_TRACE_NAME 16
-typedef struct {
-    char magic[4];
-    uint32_t boot_id;
-    uint32_t from, head;                 // position of the first record, and of the next one written
-    uint64_t tail_time;                  // the time `from` counts from, if records were missed
-    char tasks[31][PET_TRACE_NAME];
-    uint8_t records[];
-} pet_trace_part_t;                      // the host reads this, see trace.py
-// Records from `from` on if there are `more` to an earlier part, or else from the
-// oldest. Returns the size used of *out, which has `room` for records.
-size_t pet_trace_read(bool more, uint32_t from, pet_trace_part_t *out, size_t room);
+size_t pet_trace_read(bool more, uint32_t from, pet_record_part_t *out, size_t room);  // see pet_record_read()
 void pet_trace_configure(void);          // apply the settings
 int pet_trace_text_level(void);
 void pet_trace_text(const char *text, size_t len);
