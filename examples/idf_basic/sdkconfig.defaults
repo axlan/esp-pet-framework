@@ -9,3 +9,6 @@ CONFIG_PET_SERIAL=y
 
 # For `espet trace`. Remove the # to record the trace points in main.c.
 # CONFIG_PET_TRACE=y
+
+# To make debug lines available to the setting log_tags. Makes the firmware larger.
+# CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y

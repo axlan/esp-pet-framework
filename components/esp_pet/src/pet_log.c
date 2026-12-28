@@ -8,6 +8,9 @@
 #include "pet_priv.h"
 #include "pet_record.h"
 #include "policy/log_args.h"
+#include "policy/log_tags.h"
+
+static const char *TAG = "pet_log";
 
 PET_RECORDER(s_recorder, pet_log_records, CONFIG_PET_LOG_SIZE);
 static vprintf_like_t s_console;
@@ -75,8 +78,35 @@ void pet_log_init(void)
     if (!s_console) s_console = esp_log_set_vprintf(hook);  // pet_start() may be tried again
 }
 
+// Sets the levels of the tags in the setting, and only those, as the app may have set
+// others. Tags that are no longer in it return to the default.
+static void set_tags(void)
+{
+    static char applied[256];
+    char wanted[sizeof(applied)], tag[LOG_TAG_ROOM];
+    pet_get_string("log_tags", wanted, sizeof(wanted));
+    if (!strcmp(wanted, applied)) return;
+    int all = log_tags_find(wanted, "*"), level;
+    if (all == LOG_TAGS_END && log_tags_find(applied, "*") != LOG_TAGS_END) all = CONFIG_LOG_DEFAULT_LEVEL;
+    if (all != LOG_TAGS_END) esp_log_level_set("*", all);  // first, because it clears the others
+    for (const char *at = applied; (level = log_tags_next(&at, tag)) != LOG_TAGS_END;) {
+        if (level >= 0 && strcmp(tag, "*") && log_tags_find(wanted, tag) == LOG_TAGS_END) {
+            esp_log_level_set(tag, esp_log_get_default_level());
+        }
+    }
+    for (const char *at = wanted; (level = log_tags_next(&at, tag)) != LOG_TAGS_END;) {
+        if (level == LOG_TAGS_WRONG) {
+            ESP_LOGW(TAG, "log_tags: ignoring '%s', which is not tag=none, error, warn, info, debug or verbose", tag);
+        } else if (strcmp(tag, "*")) {
+            esp_log_level_set(tag, level);
+        }
+    }
+    strcpy(applied, wanted);
+}
+
 void pet_log_configure(void)
 {
+    set_tags();
     s_level = (int)pet_get_int("log_esp");
     s_console_level = (int)pet_get_int("log_console");
 }

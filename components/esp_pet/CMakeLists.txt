@@ -9,7 +9,7 @@ if(CONFIG_PET_SERIAL)
 endif()
 
 if(CONFIG_PET_LOG)
-    list(APPEND optional "src/pet_log.c" "src/policy/log_args.c")
+    list(APPEND optional "src/pet_log.c" "src/policy/log_args.c" "src/policy/log_tags.c")
 endif()
 
 if(CONFIG_PET_TRACE)

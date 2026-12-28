@@ -129,6 +129,39 @@ Task switches fill the buffer (`CONFIG_PET_TRACE_SIZE`) fastest. The setting
 `trace_tasks` turns them off. Log lines have a buffer of their own, and are shown
 together with the trace.
 
+### Log levels
+
+A log line passes up to three checks. Each can only remove lines, not bring back what
+an earlier one removed.
+
+| | Decides | Set with | Default |
+|---|---|---|---|
+| 1 | Is it in the firmware? | `CONFIG_LOG_MAXIMUM_LEVEL` | info |
+| 2 | Is this tag logged at this level? | `log_tags`, or `esp_log_level_set()` in the app | info |
+| 3 | Where does it go? | `log_esp` for `espet log`, `log_console` for the serial console | no further limit |
+
+For example, to look into a problem in `my_app` without slowing it down with serial
+output, build with `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y`, then:
+
+```
+espet config set <device> log_tags="my_app=debug" log_console=2
+```
+
+| Line | `espet log` | Console |
+|---|---|---|
+| `ESP_LOGW("my_app", ...)` | yes | yes |
+| `ESP_LOGI("my_app", ...)` | yes | no: `log_console` |
+| `ESP_LOGD("my_app", ...)` | yes | no: `log_console` |
+| `ESP_LOGI("other", ...)` | yes | no: `log_console` |
+| `ESP_LOGD("other", ...)` | no: `log_tags` | no: `log_tags` |
+| `ESP_LOGV("my_app", ...)` | no: not in the firmware | no: not in the firmware |
+
+`log_tags="*=warn,my_app=debug"` also silences everything else but warnings. To go back:
+
+```
+espet config set <device> log_tags="" log_console=5
+```
+
 ## What happens when things go wrong
 
 | Situation | Behaviour |

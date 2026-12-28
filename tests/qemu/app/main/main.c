@@ -1,5 +1,6 @@
 // App for tests/qemu. The harness patches the version in the image, and the
 // version selects how the app misbehaves, so one build covers every case.
+#define LOG_LOCAL_LEVEL ESP_LOG_DEBUG  // compiled in, but not logged by default
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,7 @@ static esp_err_t log_all(const cJSON *args, cJSON *result, void *ctx)
     ESP_LOGW("test", "%hhd %hu %ld %lld %llx %zu %p", 300, 70000, -5L, -(1LL << 40), 1ULL << 63, sizeof(text), text);
     ESP_LOGI("test", "%f %.2f %8.3f|%e %g %+.1f", 1.5, 2.005, -3.14159, 12345.678, 0.0001, 7.25);
     ESP_LOGI(tag, "%s|%10s|%-10s|%.3s|%.*s|%*d", "constant", tag, "left", "cut off", 6, text, 6, 1);
+    ESP_LOGD("test", "for debugging");
     ESP_LOGI("test", "%a is rare", 1.0);
     ESP_LOGI("test", "%s", longest);
     esp_log_write(ESP_LOG_INFO, "test", "no prefix %d\n", 5);

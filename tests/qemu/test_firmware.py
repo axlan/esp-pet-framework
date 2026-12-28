@@ -373,6 +373,32 @@ def test_log_lines_are_what_the_console_shows(board):
     assert len([e for e in decoder.read(d.log) if "test: " in e.value or "ram tag" in e.value]) == 6
 
 
+def test_levels_of_log_tags(board):
+    d = board.dev
+    decoder = trace.Decoder(lambda build: Elf((BUILD / "pet-test.elf").read_bytes()))
+
+    def logged(tags: str | None) -> tuple[bool, ...]:
+        if tags is not None:
+            d.set_config({"log_tags": tags})
+        d.cmd("log-all")
+        text = trace.text(decoder.read(d.log))
+        return tuple(n in text for n in ("for debugging", "test: 0x1p+0 is rare", "test: -1 ", "ram tag: "))
+
+    assert logged("") == (False, True, True, True)
+    assert logged("test=debug") == (True, True, True, True)
+    assert logged("oops, test=error,x=loud") == (False, False, True, True)
+    assert logged("test=debug,*=none") == (True, True, True, False)  # * comes first anyway
+    boots = board.boots()
+    d.cmd("reboot")
+    board.wait_boot(boots + 1)
+    board.wait()
+    assert logged(None) == (True, True, True, False)
+    assert logged("ram tag=info") == (False, True, True, True)
+    d.set_config({"log_tags": "oops,*=info"})
+    assert "ignoring 'oops'" in trace.text(decoder.read(d.log))
+    assert logged("") == (False, True, True, True)
+
+
 def test_trace(board):
     d = board.dev
     firmware = (BUILD / "pet-test.elf").read_bytes()

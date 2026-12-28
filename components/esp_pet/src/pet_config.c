@@ -38,6 +38,7 @@ static const pet_setting_t BUILTIN[] = {
     {.key = "mqtt_pass", .type = PET_STRING, .help = "MQTT password", .def = "", .max = 127, .secret = true, .on_change = mqtt_changed},
     {.key = "ha_prefix", .type = PET_STRING, .help = "Home Assistant discovery prefix (empty: off)", .def = "homeassistant", .max = 63, .on_change = mqtt_changed},
 #if CONFIG_PET_LOG
+    {.key = "log_tags", .type = PET_STRING, .help = "What is logged, as in *=info,wifi=debug (none, error, warn, info, debug, verbose). Debug lines must be compiled in", .def = "", .max = MAX_TEXT, .on_change = log_changed},
     {.key = "log_esp", .type = PET_INT, .help = "Log lines to keep for espet log (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
     {.key = "log_console", .type = PET_INT, .help = "Log lines to show on the console (0: none ... 5: all)", .def = TEXT(CONFIG_PET_LOG_CONSOLE_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
 #endif
