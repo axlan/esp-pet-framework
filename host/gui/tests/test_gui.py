@@ -9,9 +9,10 @@ from fake import FakeDevice
 from test_cable import Board
 from test_cli import clean, dev  # noqa: F401  (fixtures)
 
-from espet import builds, crash, discover, gui, ops, release, settings, setup, softap
+from espet import builds, crash, discover, ops, release, settings, setup, softap
 from espet.discover import Found
 from espet.errors import EspetError, NotFound, RolledBack
+from espet_gui import server as gui
 
 ELF = b"\x7fELF\x01\x01" + b"\0" * 100
 
@@ -47,7 +48,7 @@ def test_page_is_served_and_other_sites_are_kept_out(web):
     for path in ("/", "/app.js", "/style.css"):
         r = web.get(path)
         assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
-    assert web.get("/../gui.py").status_code == 404
+    assert web.get("/../server.py").status_code == 404
     assert web.get("api/nothing").status_code == 404
     assert httpx.get(f"{web.base_url}api/defaults").status_code == 403  # without the header
     assert web.get("api/defaults", headers={"Host": "evil.example:8071"}).status_code == 403

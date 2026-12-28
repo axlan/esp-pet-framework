@@ -22,15 +22,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from espet import builds, crash as crashes, discover, log as logs, ops, release as rel, settings, setup as prov, softap, trace as traces
+from espet.broker import Broker
+from espet.cable import SerialDevice, is_port
+from espet.device import Device
+from espet.elf import Elf
+from espet.errors import EspetError, NoAnswer, NoElf, NotFound, Rejected
+from espet.image import Image
 from serial.tools import list_ports
-
-from . import builds, crash as crashes, discover, log as logs, ops, release as rel, settings, setup as prov, softap, trace as traces
-from .broker import Broker
-from .cable import SerialDevice, is_port
-from .device import Device
-from .elf import Elf
-from .errors import EspetError, NoAnswer, NoElf, NotFound, Rejected
-from .image import Image
 
 WEB = Path(__file__).parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}

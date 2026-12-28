@@ -285,3 +285,9 @@ def test_crash(monkeypatch, capsys, dev, tmp_path):
     code, _, err = run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))
     assert code == 1 and "not the firmware in question" in err
     assert run(monkeypatch, capsys, "crash", dev.host, "--clear")[0] == 0 and dev.crash is None
+
+
+def test_gui_is_optional(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "espet_gui", None)  # as if not installed
+    code, _, err = run(monkeypatch, capsys, "gui", "--no-browser")
+    assert code == 1 and "host[gui]" in err

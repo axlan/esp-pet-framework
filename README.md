@@ -26,7 +26,7 @@ Needs Docker and [uv](https://docs.astral.sh/uv/). ESP-IDF 5.5 to 6.1 also
 works directly, with `idf.py` in place of `scripts/idf.sh`.
 
 ```sh
-uv tool install ./host
+uv tool install './host[gui]'                  # or ./host, without the web page
 espet init                                     # save your WiFi and broker once
 
 scripts/idf.sh examples/idf_basic build
@@ -152,6 +152,8 @@ MQTT), `espet factory-reset`. `CONFIG_PET_BUTTON_GPIO` adds a button: hold 3 s
 to open setup, 10 s to erase everything.
 
 ## Web page
+
+This is optional: `uv tool install './host[gui]'` installs it with `espet`. Its code is in `host/gui`.
 
 ```sh
 espet gui
@@ -332,7 +334,7 @@ There is **no login**. Use it only on a network you trust:
 cmake -S tests/policy -B tests/policy/build && cmake --build tests/policy/build && ctest --test-dir tests/policy/build
 
 # Host tool, against a fake device
-uv run --project host pytest host/tests
+uv run --project host pytest host/tests host/gui/tests
 
 # Real firmware in QEMU, driven by the real host tool. Takes several minutes
 scripts/idf.sh tests/qemu/app build && uv run --project host pytest tests/qemu -n 3

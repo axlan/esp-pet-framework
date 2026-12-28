@@ -567,7 +567,12 @@ def gui(
     browser: Annotated[bool, typer.Option(help="Open the page in the default browser")] = True,
 ) -> None:
     """Do all of this from a web page. Only this PC can open it, unless --host says otherwise."""
-    from . import gui as web
+    try:
+        import espet_gui as web
+    except ModuleNotFoundError as e:
+        if e.name != "espet_gui":
+            raise
+        raise EspetError("the web page is not installed. Install espet with its 'gui' extra, as in: uv tool install './host[gui]'") from None
 
     with web.Server(port, host) as server:
         # Being told to stop also ends a release that is being served.
