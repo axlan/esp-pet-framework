@@ -76,8 +76,9 @@ def test_perfetto_file(tmp_path):
     events, _ = Decoder(Firmware()).part(part(0, data))
     trace.save(events, tmp_path / "t.json")
     out = json.loads((tmp_path / "t.json").read_text())["traceEvents"]
-    ran = [(e["name"], round(e["ts"]), round(e["dur"])) for e in out if e["ph"] == "X"]
-    assert ran == [("app", 10, 40), ("app", 100, 0)]  # idle time is left empty
+    ran = [(e["tid"], e["name"], round(e["ts"]), round(e["dur"])) for e in out if e["ph"] == "X"]
+    assert ran == [(1, "app", 10, 40), (1, "IDLE0", 50, 50), (1, "app", 100, 0)]
+    assert [e["tid"] for e in out if e["ph"] == "M" and e["args"]["name"] == "Core 0"] == [1]
     assert [e["ph"] for e in out if e["ph"] in "BE"] == ["B", "E"]
     assert next(e for e in out if e["ph"] == "C")["args"] == {"value": 3.0}
 

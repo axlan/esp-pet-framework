@@ -167,7 +167,7 @@ def from_dump(firmware: bytes, dump: bytes) -> list[Event]:
 
 def save(events: list[Event], path: Path) -> None:
     """Writes the trace-event JSON format, which ui.perfetto.dev and chrome://tracing open."""
-    CORES, APP = 1, 2
+    CORES, APP = 1, 2  # cores count from 1 too, as thread 0 is reserved in Perfetto
     out: list[dict] = [{"ph": "M", "pid": p, "name": "process_name", "args": {"name": n}} for p, n in ((CORES, "Cores"), (APP, "Tasks"))]
     tracks: dict[str, int] = {}
     depth: dict[str, int] = {}
@@ -176,13 +176,13 @@ def save(events: list[Event], path: Path) -> None:
 
     def slice_(core: int, until: float) -> None:
         e = running.pop(core, None)
-        if e and not e.task.startswith("IDLE"):
-            out.append({"ph": "X", "pid": CORES, "tid": core, "name": e.task, "ts": e.time * 1e6, "dur": (until - e.time) * 1e6})
+        if e:
+            out.append({"ph": "X", "pid": CORES, "tid": core + 1, "name": e.task, "ts": e.time * 1e6, "dur": (until - e.time) * 1e6})
 
     for e in events:
         if e.kind == "switch":
             if e.core not in running:
-                out.append({"ph": "M", "pid": CORES, "tid": e.core, "name": "thread_name", "args": {"name": f"Core {e.core}"}})
+                out.append({"ph": "M", "pid": CORES, "tid": e.core + 1, "name": "thread_name", "args": {"name": f"Core {e.core}"}})
             slice_(e.core, e.time)
             running[e.core] = e
             continue
