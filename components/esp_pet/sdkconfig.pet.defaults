@@ -22,3 +22,14 @@ CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_LWIP_MAX_SOCKETS=16
 
 CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# Leaves out what esp_pet does not use, about 70 KB of flash. An app that needs
+# one of these can turn it on again in its own sdkconfig.defaults.
+# The most common public CAs, about 99% of servers, instead of all of them.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+CONFIG_MBEDTLS_TLS_CLIENT_ONLY=y
+CONFIG_MQTT_TRANSPORT_WEBSOCKET=n
+# Networks with a user name, and WPA3 for the setup network. Joining a WPA3
+# network still works.
+CONFIG_ESP_WIFI_ENTERPRISE_SUPPORT=n
+CONFIG_ESP_WIFI_SOFTAP_SAE_SUPPORT=n

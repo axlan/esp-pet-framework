@@ -80,6 +80,9 @@ Home Assistant entities and health checks.
 
 Copy the setup from an example: `sdkconfig.pet.defaults` and one of the
 partition tables are required.
+To save flash, `sdkconfig.pet.defaults` turns off WiFi networks with a user name, TLS
+servers, MQTT over WebSocket and the less common public CAs. Your own
+`sdkconfig.defaults` can turn them on again.
 
 | Example | For |
 |---|---|
