@@ -61,6 +61,13 @@ def test_http_api(board):
     assert httpx.patch(f"{base}/config", json={"level": 1}).status_code == 403
     assert httpx.post(f"{base}/cmd/factory-reset").status_code == 403
     assert httpx.post(f"{base}/ota", content=b"x" * 500).status_code == 403
+    # even when it makes a name of its own lead here
+    id = i["id"]
+    for name, status in (("evil.example", 403), (f"{id}x.example", 403), ("1.2.3.4.example", 403), ("", 403), ("x" * 100, 403),
+                         ("192.168.1.2", 200), ("[fe80::1]:80", 200), (id, 200), (f"{id.upper()}.local:80", 200)):  # fmt: skip
+        h = {"Host": name, "X-Pet": "1"}
+        assert httpx.get(f"{base}/config", headers=h).status_code == status, name
+        assert httpx.post(f"{base}/cmd/echo", json={"value": 1}, headers=h).status_code == status, name
     assert httpx.post(f"{base}/cmd/echo", content=b"{", headers={"X-Pet": "1"}).status_code == 400
     assert httpx.post(f"{base}/cmd/echo", content=b"[" * 4000, headers={"X-Pet": "1"}).status_code == 400
     deep = b'{"value":' + b"[" * 1500 + b"]" * 1500 + b"}"
@@ -324,7 +331,35 @@ def test_missed_health_deadline_restarts(board):
     board.dev.cmd("hang")
     board.wait_boot(boots + 1)
     i = board.wait()
-    assert i["crashes"] == 1 and not i["safe_mode"]
+    assert i["crashes"] == 1 and not i["safe_mode"] and i["reset_reason"] == "panic"
+    assert board.dev.cmd("crash-info")["reason"] == "health check 'app' missed its deadline"
+
+
+def test_stuck_http_server_restarts(board):
+    """CONFIG_PET_HTTP_STUCK_S is 20 here."""
+    d = board.dev
+
+    def slowly():
+        for _ in range(35):
+            time.sleep(1)
+            yield b"x" * 1000
+
+    # Busy for longer than that, but not stuck.
+    r = httpx.post(f"http://{d.host}/api/pet/ota", content=slowly(), timeout=60, headers={"X-Pet": "1", "Content-Length": "35000"})
+    assert r.status_code == 400 and board.boots() == 1
+
+    with pytest.raises(NoAnswer):
+        d.cmd("block")
+    board.wait_boot(2)
+    i = board.wait()
+    assert i["crashes"] == 1 and "'HTTP server'" in d.cmd("crash-info")["reason"]
+    assert "block" in crash.report(BUILD / "pet-test.elf", dump_of(board), i["chip"])
+
+
+def dump_of(board):
+    path = board.folder / "core.bin"
+    path.write_bytes(board.dev.coredump())
+    return path
 
 
 def test_mqtt(board, mosquitto):
@@ -371,7 +406,8 @@ def test_settings_are_all_or_nothing_when_flash_is_full(board):
     d = board.dev
     before = d.set_config({"label": "kept"})
     d = Device(d.host, timeout=240)  # emulated flash is slow on a busy PC
-    d.cmd("fill")
+    while not d.cmd("fill")["done"]:
+        time.sleep(1)
     # The number fits and is written first. The text then does not.
     with pytest.raises(Rejected, match="cannot save"):
         d.set_config({"level": 9, "label": "x" * 200})

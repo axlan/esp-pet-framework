@@ -65,16 +65,6 @@ static void brownout_and_restarts_do_not_count(void)
     }
 }
 
-static void health_restart_counts(void)
-{
-    boot_record_t r = noise();
-    START(r, BOOT_RESET_POWER);
-    for (int i = 0; i < 3; i++) {
-        boot_policy_health_restart(&r);
-        CHECK(START(r, BOOT_RESET_REQUESTED) == (i < 2 ? BOOT_NORMAL : BOOT_SAFE));
-    }
-}
-
 static void app_retry_returns_to_safe_after_one_crash(void)
 {
     boot_record_t r = noise();
@@ -165,7 +155,6 @@ int main(void)
     RUN(healthy_run_clears_count);
     RUN(healthy_safe_mode_does_not_forgive_app);
     RUN(brownout_and_restarts_do_not_count);
-    RUN(health_restart_counts);
     RUN(app_retry_returns_to_safe_after_one_crash);
     RUN(erasing_the_cause_starts_clean);
     RUN(requested_safe_mode_is_one_shot);

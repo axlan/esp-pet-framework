@@ -14,6 +14,8 @@
 static const char *TAG = "pet_mqtt";
 
 #define STATE_PERIOD_MS 30000
+#define SETTLE_MS 300      // settings change one by one, so wait for the last
+#define REBUILD_RETRY_MS 10000
 
 typedef struct sub {
     struct sub *next;
@@ -34,7 +36,7 @@ static struct {
     sub_t *subs;             // only ever grows at the head
 
     volatile bool configured, dirty;
-    volatile uint32_t dirty_at;
+    volatile uint32_t dirty_at, dirty_wait;
     uint32_t attempts, state_at;
     char status_topic[64];
     char *rx, *rx_topic;     // message being reassembled
@@ -75,7 +77,8 @@ esp_err_t pet_mqtt_publish(const char *topic, const void *data, size_t len, int 
 {
     esp_mqtt_client_handle_t c = client_acquire();
     if (!c) return ESP_ERR_INVALID_STATE;
-    int id = esp_mqtt_client_publish(c, topic, data, (int)len, qos, retain);
+    // With a length of zero the library would look for the end of a string.
+    int id = esp_mqtt_client_publish(c, topic, len ? data : NULL, (int)len, qos, retain);
     client_release();
     return id >= 0 ? ESP_OK : ESP_FAIL;
 }
@@ -86,8 +89,7 @@ esp_err_t pet_mqtt_publish_json(const char *suffix, const cJSON *json, bool reta
     char topic[80];
     char *text = cJSON_PrintUnformatted(json);
     if (!text) return ESP_ERR_NO_MEM;
-    // A zero length means "use strlen", which is right here.
-    esp_err_t err = pet_mqtt_publish(pet_topic(topic, sizeof(topic), suffix), text, 0, 0, retain);
+    esp_err_t err = pet_mqtt_publish(pet_topic(topic, sizeof(topic), suffix), text, strlen(text), 0, retain);
     free(text);
     return err;
 }
@@ -292,14 +294,17 @@ void pet_mqtt_init(void)
     s.dirty = true;
 }
 
-void pet_mqtt_reconfigure(void)
+static void rebuild_after(uint32_t ms)
 {
-    // Called once per setting, so wait for the last one before reconnecting.
+    s.dirty_wait = ms;
     s.dirty_at = pet_now_ms();
     s.dirty = true;
 }
 
-static void rebuild(void)
+void pet_mqtt_reconfigure(void) { rebuild_after(SETTLE_MS); }
+
+// False if there is not enough memory for a client.
+static bool rebuild(void)
 {
     if (s.client) {
         // Can wait for a connection attempt to time out.
@@ -328,7 +333,7 @@ static void rebuild(void)
     pet_get_string("mqtt_user", s_user, sizeof(s_user));
     pet_get_string("mqtt_pass", s_pass, sizeof(s_pass));
     s.configured = s_host[0] != 0;
-    if (!s.configured) return;
+    if (!s.configured) return true;
 
     bool tls = pet_get_bool("mqtt_tls");
     int port = (int)pet_get_int("mqtt_port");
@@ -349,14 +354,16 @@ static void rebuild(void)
     esp_mqtt_client_handle_t client = esp_mqtt_client_init(&c);
     if (!client) {
         ESP_LOGE(TAG, "cannot create client");
-        return;
+        return false;
     }
     esp_mqtt_client_register_event(client, ESP_EVENT_ANY_ID, on_event, NULL);
     portENTER_CRITICAL(&s.lock);
     s.client = client;
     portEXIT_CRITICAL(&s.lock);
     ESP_LOGI(TAG, "connecting to %s:%d%s", s_host, port ? port : tls ? 8883 : 1883, tls ? " (TLS)" : "");
-    if (esp_mqtt_client_start(client) != ESP_OK) ESP_LOGE(TAG, "cannot start client");
+    if (esp_mqtt_client_start(client) == ESP_OK) return true;
+    ESP_LOGE(TAG, "cannot start client");
+    return false;
 }
 
 void pet_mqtt_tick(void)
@@ -364,9 +371,9 @@ void pet_mqtt_tick(void)
     if (!pet_is_online()) return;
     uint32_t now = pet_now_ms();
     if (s.dirty) {
-        if (pet_now_ms() - s.dirty_at < 300) return;
+        if (pet_now_ms() - s.dirty_at < s.dirty_wait) return;
         s.dirty = false;
-        rebuild();
+        if (!rebuild()) rebuild_after(REBUILD_RETRY_MS);
         return;
     }
     // Cleared before the call: the attempt can fail, and set it again, before

@@ -234,6 +234,10 @@ static void join(const network_t *n)
     wifi_config_t c = {.sta = {.sae_pwe_h2e = WPA3_SAE_PWE_BOTH}};
     memcpy(c.sta.ssid, n->ssid, strnlen(n->ssid, sizeof(c.sta.ssid)));  // 32 bytes need no end
     strlcpy((char *)c.sta.password, n->password, sizeof(c.sta.password));
+    // The strongest access point rather than the first one found. That takes a
+    // look at every channel, so not while a phone is on the setup network.
+    c.sta.scan_method = s.setup_clients ? WIFI_FAST_SCAN : WIFI_ALL_CHANNEL_SCAN;
+    c.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
     ESP_LOGI(TAG, "joining %s", n->ssid);
     s.failed = false;
     esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &c);

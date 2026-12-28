@@ -196,12 +196,11 @@ static void do_restart(void)
 static void check_health(uint32_t now)
 {
     const char *late = NULL;
-    bool ok = pet_health_ok(&late);
-    if (!ok) {
-        ESP_LOGE(TAG, "health check '%s' missed its deadline", late);
-        // In a pending image any reset already rolls back.
-        boot_policy_health_restart(&s_boot);
-        do_restart();
+    if (!pet_health_ok(&late)) {
+        // A crash rather than a restart, for a core dump that shows what hangs.
+        static char why[64];
+        snprintf(why, sizeof(why), "health check '%s' missed its deadline", late);
+        esp_system_abort(why);
     }
 
     if (s.pending_image) {
@@ -268,6 +267,7 @@ static void pet_task(void *arg)
         uint32_t now = pet_now_ms();
         pet_net_tick();
         pet_mqtt_tick();
+        pet_http_tick(now);
         check_health(now);
 #if CONFIG_PET_BUTTON_GPIO >= 0
         button_tick(now);

@@ -85,13 +85,20 @@ static esp_err_t hang(const cJSON *args, cJSON *result, void *ctx)
 }
 static const pet_command_t HANG = {.name = "hang", .help = "Stop feeding", .handler = hang};
 
+static esp_err_t block(const cJSON *args, cJSON *result, void *ctx)
+{
+    vTaskDelay(portMAX_DELAY);  // the watchdog sees nothing wrong with this
+    return ESP_OK;
+}
+static const pet_command_t BLOCK = {.name = "block", .help = "Never return", .handler = block};
+
 // Uses up the app's NVS partition, except for gaps that fit a number but not a
 // long text.
-static esp_err_t fill(const cJSON *args, cJSON *result, void *ctx)
+static atomic_bool s_full;
+static void fill_task(void *arg)
 {
     nvs_handle_t h;
-    esp_err_t err = nvs_open_from_partition("app_nvs", "ballast", NVS_READWRITE, &h);
-    if (err != ESP_OK) return err;
+    ESP_ERROR_CHECK(nvs_open_from_partition("app_nvs", "ballast", NVS_READWRITE, &h));
     char key[16];
     int n = 0;
     static char text[3500];
@@ -102,8 +109,15 @@ static esp_err_t fill(const cJSON *args, cJSON *result, void *ctx)
         while (nvs_set_str(h, key, text) == ESP_OK);
     }
     nvs_close(h);
-    cJSON_AddNumberToObject(result, "entries", n);
-    return ESP_OK;
+    s_full = true;
+    vTaskDelete(NULL);
+}
+static esp_err_t fill(const cJSON *args, cJSON *result, void *ctx)
+{
+    static bool started;  // emulated flash is too slow to do this here
+    if (!started) started = xTaskCreate(fill_task, "fill", 4096, NULL, 3, NULL) == pdPASS;
+    cJSON_AddBoolToObject(result, "done", s_full);
+    return started ? ESP_OK : ESP_ERR_NO_MEM;
 }
 static const pet_command_t FILL = {.name = "fill", .help = "Fill the settings partition", .handler = fill};
 
@@ -163,6 +177,7 @@ void app_main(void)
     pet_register_command(&ECHO);
     pet_register_command(&CRASH);
     pet_register_command(&HANG);
+    pet_register_command(&BLOCK);
     pet_register_command(&TRACE);
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;

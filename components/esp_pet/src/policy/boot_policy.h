@@ -31,16 +31,14 @@ typedef struct {
     uint8_t safe_crashes;
     uint8_t mode;             // boot_mode_t chosen for the current boot
     uint8_t want_safe;        // enter safe mode on the next boot
-    uint8_t health_restart;   // the coming software reset counts as a crash
     uint8_t retries;          // automatic exits from safe mode that did not help
-    uint8_t reserved[2];
+    uint8_t reserved[3];
     uint32_t check;
 } boot_record_t;
 
 boot_mode_t boot_policy_start(boot_record_t *r, uint32_t image_id, boot_reset_t reset,
                               bool can_rollback, const boot_cfg_t *cfg);
 void boot_policy_healthy(boot_record_t *r);          // ran long enough
-void boot_policy_health_restart(boot_record_t *r);   // about to restart, app hung
 void boot_policy_request_safe(boot_record_t *r);     // about to restart into safe mode
 // Leave safe mode. `automatic`: nobody asked, so wait longer before the next one.
 void boot_policy_retry_app(boot_record_t *r, const boot_cfg_t *cfg, bool automatic);

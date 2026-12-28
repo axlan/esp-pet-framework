@@ -30,3 +30,6 @@ with `espet config set`. 3 has not been run from an iPhone.
 9. `espet info --tasks` when idle. The target is under 1% of one core for
    `esp_pet`, `httpd` and `mqtt_task` together.
 10. Serial commands over the built-in USB port of an ESP32-S3 or C3.
+11. **Strongest access point.** With two access points of the same name, the device
+    must join the nearer one. Then set it up again from a phone, which must stay on
+    the setup network meanwhile. Not run yet.

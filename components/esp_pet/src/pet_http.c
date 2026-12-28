@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "esp_check.h"
 #include "esp_core_dump.h"
@@ -9,6 +10,7 @@
 
 static const char *TAG = "pet_http";
 static httpd_handle_t s_server;
+static pet_health_t s_alive = -1;  // fed by the server's task
 
 void *pet_http_server(void) { return s_server; }
 
@@ -45,14 +47,31 @@ static const char *status_for(esp_err_t err)
     }
 }
 
+// Whether a browser was sent here by address or by the device's own name. Any
+// domain may follow, as routers add their own: <id>.local, <id>.lan. A hostile site
+// would have to know the ID. Other programs may leave the name out.
+static bool is_own_name(httpd_req_t *req)
+{
+    char host[80];
+    esp_err_t err = httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
+    if (err != ESP_OK) return err == ESP_ERR_NOT_FOUND;
+    if (host[0] == '[') return true;  // IPv6
+    size_t len = strcspn(host, ":"), id = strlen(pet_id());
+    if (len && strspn(host, "0123456789.") == len) return true;
+    return !strncasecmp(host, pet_id(), id) && (len == id || host[id] == '.');
+}
+
 // There is no login, but a web page on another site must not be able to drive
 // the device through a visitor's browser. Browsers only send a custom header
-// across origins after a preflight, which this server never approves.
-static bool write_allowed(httpd_req_t *req)
+// across origins after a preflight, which this server never approves. A site can
+// avoid that by making a name of its own lead here, but not an address.
+static esp_err_t guarded(httpd_req_t *req)
 {
-    if (httpd_req_get_hdr_value_len(req, "X-Pet") > 0) return true;
-    send_error(req, "403 Forbidden", "missing X-Pet header");
-    return false;
+    if (!is_own_name(req)) return send_error(req, "403 Forbidden", "open the device by its IP address");
+    if (req->method != HTTP_GET && !httpd_req_get_hdr_value_len(req, "X-Pet")) {
+        return send_error(req, "403 Forbidden", "missing X-Pet header");
+    }
+    return ((esp_err_t(*)(httpd_req_t *))req->user_ctx)(req);
 }
 
 // NULL after having replied. An empty body reads as {}.
@@ -119,7 +138,6 @@ static esp_err_t get_config(httpd_req_t *req)
 
 static esp_err_t patch_config(httpd_req_t *req)
 {
-    if (!write_allowed(req)) return ESP_OK;
     cJSON *body = read_json(req);
     if (!body) return ESP_OK;
     char msg[96];
@@ -130,7 +148,6 @@ static esp_err_t patch_config(httpd_req_t *req)
 
 static esp_err_t post_cmd(httpd_req_t *req)
 {
-    if (!write_allowed(req)) return ESP_OK;
     char name[33];
     const char *start = req->uri + strlen("/api/pet/cmd/");
     size_t len = strcspn(start, "?");
@@ -156,7 +173,6 @@ static esp_err_t post_cmd(httpd_req_t *req)
 
 static esp_err_t post_ota(httpd_req_t *req)
 {
-    if (!write_allowed(req)) return ESP_OK;
     char msg[96] = "", sha[65] = "", force[4] = "";
     httpd_req_get_hdr_value_str(req, "X-Pet-Sha256", sha, sizeof(sha));
     httpd_req_get_hdr_value_str(req, "X-Pet-Force", force, sizeof(force));
@@ -178,6 +194,7 @@ static esp_err_t post_ota(httpd_req_t *req)
         }
         stalls = 0;
         left -= n;
+        pet_health_feed(s_alive);  // busy for minutes, but not stuck
         err = pet_ota_write(w, buf, n, msg, sizeof(msg));
     }
     free(buf);
@@ -193,6 +210,7 @@ static esp_err_t post_ota(httpd_req_t *req)
             int n = httpd_req_recv(req, skip, left < sizeof(skip) ? left : sizeof(skip));
             if (n <= 0) break;
             left -= n;
+            pet_health_feed(s_alive);
         }
         esp_err_t sent = send_error(req, status_for(err), msg[0] ? msg : esp_err_to_name(err));
         return left ? ESP_FAIL : sent;  // ESP_FAIL closes the connection
@@ -218,6 +236,7 @@ static esp_err_t get_coredump(httpd_req_t *req)
         size_t n = size - off < 1024 ? size - off : 1024;
         err = esp_flash_read(NULL, buf, addr + off, n);
         if (err == ESP_OK) err = httpd_resp_send_chunk(req, buf, n);
+        pet_health_feed(s_alive);
     }
     free(buf);
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
@@ -293,23 +312,39 @@ static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t error)
     return httpd_resp_send(req, NULL, 0);
 }
 
+static void answer(void *arg) { pet_health_feed(s_alive); }
+
+// Gives the server's task something to do, which it cannot while a handler of
+// the app waits forever. The watchdog does not notice that: a waiting task
+// leaves the CPU to the others.
+void pet_http_tick(uint32_t now)
+{
+    static uint32_t asked_at;
+    static bool asked;
+    if (s_alive < 0 || (asked && now - asked_at < CONFIG_PET_HTTP_STUCK_S * 1000 / 4)) return;
+    asked = true;
+    asked_at = now;
+    httpd_queue_work(s_server, answer, NULL);  // if it fails, there are more to come
+}
+
 esp_err_t pet_http_start(void)
 {
+#define API(path, m, fn) {.uri = "/api/pet/" path, .method = m, .handler = guarded, .user_ctx = fn}
     static const httpd_uri_t routes[] = {
         {.uri = "/pet", .method = HTTP_GET, .handler = get_page},
-        {.uri = "/api/pet/info", .method = HTTP_GET, .handler = get_info},
-        {.uri = "/api/pet/schema", .method = HTTP_GET, .handler = get_schema},
-        {.uri = "/api/pet/config", .method = HTTP_GET, .handler = get_config},
-        {.uri = "/api/pet/config", .method = HTTP_PATCH, .handler = patch_config},
-        {.uri = "/api/pet/coredump", .method = HTTP_GET, .handler = get_coredump},
+        API("info", HTTP_GET, get_info),
+        API("schema", HTTP_GET, get_schema),
+        API("config", HTTP_GET, get_config),
+        API("config", HTTP_PATCH, patch_config),
+        API("coredump", HTTP_GET, get_coredump),
 #if CONFIG_PET_LOG
-        {.uri = "/api/pet/log", .method = HTTP_GET, .handler = get_log},
+        API("log", HTTP_GET, get_log),
 #endif
 #if CONFIG_PET_TRACE
-        {.uri = "/api/pet/trace", .method = HTTP_GET, .handler = get_trace},
+        API("trace", HTTP_GET, get_trace),
 #endif
-        {.uri = "/api/pet/cmd/*", .method = HTTP_POST, .handler = post_cmd},
-        {.uri = "/api/pet/ota", .method = HTTP_POST, .handler = post_ota},
+        API("cmd/*", HTTP_POST, post_cmd),
+        API("ota", HTTP_POST, post_ota),
     };
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = CONFIG_PET_HTTP_STACK;
@@ -322,5 +357,7 @@ esp_err_t pet_http_start(void)
     for (size_t i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_server, &routes[i]), TAG, "%s", routes[i].uri);
     }
-    return httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found);
+    ESP_RETURN_ON_ERROR(httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found), TAG, "404");
+    if (CONFIG_PET_HTTP_STUCK_S) s_alive = pet_health_register("HTTP server", CONFIG_PET_HTTP_STUCK_S * 1000);
+    return ESP_OK;
 }

@@ -93,7 +93,8 @@ typedef struct {
 
 // `args` is a validated object: numbers and booleans sent as text have been
 // converted. Add reply fields to `result`. Runs on the HTTP,
-// MQTT or serial task, so return quickly and leave long work to an app task.
+// MQTT or serial task, so return quickly and leave long work to an app task:
+// one that takes 10 s or more can restart the device.
 typedef esp_err_t (*pet_command_fn_t)(const cJSON *args, cJSON *result, void *ctx);
 
 // Must stay valid forever: use a static const.
@@ -130,8 +131,8 @@ esp_err_t pet_ha_add_entity(const char *object_id, const char *json);
 // ------------------------------------------------------------------- health
 
 typedef int pet_health_t;
-// The device restarts, and the restart counts as a crash, when a registered
-// check is not fed in time. Returns a negative value when out of slots.
+// The device crashes on purpose when a registered check is not fed in time. The
+// core dump then shows what every task was doing. Returns a negative value when out of slots.
 // Register in app_start, not in the task being watched: a new image is confirmed
 // once every registered check is fed, so one registered late can be missed.
 pet_health_t pet_health_register(const char *name, uint32_t timeout_ms);
@@ -141,7 +142,8 @@ void pet_health_feed(pet_health_t check);
 
 // httpd_handle_t of the shared server. Add routes to it in app_start or later.
 // "/" leads to the setup page unless the app takes it. NULL before pet_start(),
-// or if the server could not start.
+// or if the server could not start. It handles one request at a time, and the
+// device restarts if a route takes longer than CONFIG_PET_HTTP_STUCK_S.
 void *pet_http_server(void);
 
 #ifdef __cplusplus

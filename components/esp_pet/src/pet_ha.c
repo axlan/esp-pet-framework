@@ -113,7 +113,7 @@ static void publish_discovery(void)
     cJSON_Delete(root);
     if (!text) return;
     snprintf(topic, sizeof(topic), "%s/device/%s/config", prefix, pet_id());
-    pet_mqtt_publish(topic, text, 0, 1, true);
+    pet_mqtt_publish(topic, text, strlen(text), 1, true);
     free(text);
 }
 

@@ -101,6 +101,15 @@ menu "ESP Pet framework"
         int "HTTP server stack size"
         default 6144
 
+    config PET_HTTP_STUCK_S
+        int "Restart if the HTTP server does not answer for this many seconds (0: never)"
+        default 120
+        range 0 3600
+        help
+            For a route, command or on_change of the app that never returns, which
+            would leave no way to update the device. Counts as a crash. Raise it,
+            or set 0, if a route of the app takes this long, such as a video stream.
+
     config PET_MQTT_MAX_MESSAGE
         int "Largest MQTT message to accept"
         default 8192

@@ -95,9 +95,12 @@ Three rules keep a device recoverable:
 1. **Call `pet_start()` early.** Safe mode cannot protect code that runs before it.
 2. **Return from `app_start`.** New firmware is not confirmed before it does.
 3. **Register a health check** in `app_start` for each important task. Without
-   one, a task that is stuck but not crashing goes unnoticed.
+   one, a task that is stuck but not crashing goes unnoticed. When one is missed,
+   `espet crash --full` shows where every task was.
 
 Add your own HTTP routes to `pet_http_server()` in `app_start`. `/` leads to the settings page unless you take it.
+The server handles one request at a time. A route that never returns would cut off updates too, so the device
+restarts after 2 minutes of that (`CONFIG_PET_HTTP_STUCK_S`).
 
 ### Tracing
 
@@ -134,11 +137,12 @@ as well: by default warnings and errors.
 | Internet down, or broker down | Keeps running and retrying. Never restarts for this |
 | Connected, but gateway and broker silent for 5 to 6 minutes | Reconnects WiFi |
 | New firmware crashes, hangs, or is not healthy within 5 minutes | Returns to the old firmware |
+| A task misses its health check, or the HTTP server is stuck for 2 minutes | Restarts, with a core dump. Counts as a crash |
 | 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes, then after 40, and so on up to a day |
 | 3 more crashes in safe mode | Returns to the previous firmware, if there is one |
 
-A device never erases your WiFi settings by itself. The times are Kconfig
-options under *ESP Pet framework*.
+A device never erases your WiFi settings by itself, unless their part of the flash
+has become unreadable. The times are Kconfig options under *ESP Pet framework*.
 
 Ways back, mildest first: `espet rollback`, `espet clear-app` (keeps WiFi and
 MQTT), `espet factory-reset`. `CONFIG_PET_BUTTON_GPIO` adds a button: hold 3 s
@@ -287,7 +291,9 @@ There is **no login**. Use it only on a network you trust:
 - The setup network is open by default, and firmware can be replaced through it
   too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
 - A web page you visit while on the same network cannot use `/api/pet/`: writes
-  need a header that browsers do not send across sites.
+  need a header that browsers do not send across sites, and requests must name the
+  device by its IP address or its ID, alone or with a domain such as `<id>.local`.
+  So keep the ID off public pages. This does not cover your own routes.
 - `espet gui` has no login either. It answers only this PC unless started with
   `--host`, and refuses requests from other web pages, but other users of the same PC
   can use it. It never shows saved passwords.

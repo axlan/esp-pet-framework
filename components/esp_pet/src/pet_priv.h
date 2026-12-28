@@ -75,6 +75,7 @@ bool pet_net_setup_url(int socket, char *url, size_t len);
 
 // http
 esp_err_t pet_http_start(void);
+void pet_http_tick(uint32_t now);        // checks that the server still answers
 extern const char pet_page_start[] asm("_binary_index_html_start");
 extern const char pet_page_end[] asm("_binary_index_html_end");
 

@@ -5,7 +5,7 @@ static struct {
     const char *name;
     uint32_t timeout, last;
     bool fed;
-} s_checks[CONFIG_PET_MAX_HEALTH_CHECKS];
+} s_checks[CONFIG_PET_MAX_HEALTH_CHECKS + 1];  // one is for the HTTP server
 static int s_count;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -13,7 +13,7 @@ pet_health_t pet_health_register(const char *name, uint32_t timeout_ms)
 {
     pet_health_t h = -1;
     portENTER_CRITICAL(&s_lock);
-    if (s_count < CONFIG_PET_MAX_HEALTH_CHECKS) {
+    if (s_count < (int)(sizeof(s_checks) / sizeof(s_checks[0]))) {
         h = s_count;
         s_checks[h].name = name;
         s_checks[h].timeout = timeout_ms;

@@ -34,10 +34,7 @@ boot_mode_t boot_policy_start(boot_record_t *r, uint32_t image_id, boot_reset_t 
         return BOOT_NORMAL;
     }
 
-    if (reset == BOOT_RESET_CRASH || r->health_restart) {
-        bump(r->mode == BOOT_SAFE ? &r->safe_crashes : &r->crashes);
-    }
-    r->health_restart = 0;
+    if (reset == BOOT_RESET_CRASH) bump(r->mode == BOOT_SAFE ? &r->safe_crashes : &r->crashes);
 
     boot_mode_t mode = BOOT_NORMAL;
     if (r->safe_crashes >= cfg->safe_crashes_to_rollback && can_rollback) {
@@ -56,12 +53,6 @@ void boot_policy_healthy(boot_record_t *r)
 {
     if (r->mode == BOOT_NORMAL) r->crashes = r->retries = 0;
     r->safe_crashes = 0;
-    seal(r);
-}
-
-void boot_policy_health_restart(boot_record_t *r)
-{
-    r->health_restart = 1;
     seal(r);
 }
 
