@@ -108,6 +108,8 @@ void pet_ha_refresh(void);
 typedef struct pet_ota_writer pet_ota_writer_t;
 #define PET_OTA_SECTOR 4096
 #define PET_OTA_HASH 8
+// These two only with CONFIG_PET_OTA_CHANGED.
+size_t pet_ota_sectors(void);  // that fit in a slot
 // Hash of a sector of the running slot (0) or the other one (1). `buf` holds a sector.
 // Returns the length, 0 past the end of the slot.
 size_t pet_ota_sector_hash(int slot, size_t n, uint8_t *buf, uint8_t hash[PET_OTA_HASH]);

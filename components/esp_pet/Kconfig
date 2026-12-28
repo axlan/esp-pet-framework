@@ -128,6 +128,14 @@ menu "ESP Pet framework"
         depends on PET_SERIAL
         default 6144
 
+    config PET_OTA_CHANGED
+        bool "Let `espet ota` send only the sectors that changed"
+        default y
+        help
+            Makes updates fast while developing. The app is then linked behind
+            the framework, with room to grow, which takes up to 70 KB of flash.
+            Not needed in released firmware: `espet release` sends whole images.
+
     config PET_LOG
         bool "Keep the last log lines in RAM"
         default y

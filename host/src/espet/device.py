@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import struct
 import socket
 import time
 from collections.abc import Callable, Iterator
@@ -15,25 +16,29 @@ from .image import Image
 
 
 SECTOR = 4096
-KEEP, COPY, DATA = range(3)  # where the device finds a sector: in place, in the running slot, in the upload
+# Where the device finds a sector: in place, or in the upload. Any other number is a sector of the running slot.
+KEEP, DATA = 0xFFFE, 0xFFFF
 
 
 def changed_sectors(data: bytes, hashes: bytes) -> bytes:
-    """An update for a device whose two slots have these hashes: one byte per sector, then those it lacks."""
-    size = len(hashes) // 2 // -(-len(data) // SECTOR)
-    where, missing = bytearray(), []
-    for i in range(0, len(data), SECTOR):
-        sector = data[i : i + SECTOR].ljust(SECTOR, b"\xff")
+    """An update for a device whose two slots have these hashes: two bytes per sector, then those it lacks."""
+    count = -(-len(data) // SECTOR)
+    size = len(hashes) // 2 // count
+    running, other = ([slot[i : i + size] for i in range(0, len(slot), size)] for slot in (hashes[: count * size], hashes[count * size :]))
+    # A larger app moves what is behind it, so look in all of the running slot.
+    found = {digest: n for n, digest in enumerate(running)}
+    where, missing = [], []
+    for n in range(count):
+        sector = data[n * SECTOR :][:SECTOR].ljust(SECTOR, b"\xff")
         digest = hashlib.md5(sector, usedforsecurity=False).digest()[:size]
-        at = i // SECTOR * size
-        if hashes[len(hashes) // 2 + at :][:size] == digest:
+        if other[n] == digest:
             where.append(KEEP)
-        elif hashes[at:][:size] == digest:
-            where.append(COPY)
+        elif digest in found:
+            where.append(found[digest])
         else:
             where.append(DATA)
             missing.append(sector)
-    return bytes(where) + b"".join(missing)
+    return struct.pack(f"<{count}H", *where) + b"".join(missing)
 
 
 class Device:
@@ -120,10 +125,18 @@ class Device:
         status: Callable[[str], None] = lambda _: None,
     ) -> int:
         """Sends the sectors that the device has in neither slot, and returns their size in bytes."""
-        count = -(-len(image.data) // SECTOR)
-        hashes = self._request("GET", "ota/sectors", params={"count": count}, timeout=60).content
-        data = changed_sectors(image.data, hashes)
-        status(f"Sending {len(data) // 1024} of {len(image.data) // 1024} KB. The device has the rest.")
+        headers = {"X-Pet-Sha256": image.sha256, "X-Pet-Force": "1" if force else "0"}
+        try:
+            count = -(-len(image.data) // SECTOR)
+            hashes = self._request("GET", "ota/hashes", params={"count": count}, timeout=60).content
+        except Rejected as e:
+            if e.status != 404:
+                raise
+            data = image.data  # firmware without CONFIG_PET_OTA_CHANGED takes whole images only
+        else:
+            data = changed_sectors(image.data, hashes)
+            headers["X-Pet-Size"] = str(len(image.data))
+            status(f"Sending {len(data) // 1024} of {len(image.data) // 1024} KB. The device has the rest.")
 
         def body() -> Iterator[bytes]:
             for i in range(0, len(data), 4096):
@@ -131,12 +144,7 @@ class Device:
                 if progress:
                     progress(min(i + 4096, len(data)), len(data))
 
-        headers = {
-            "Content-Length": str(len(data)),
-            "X-Pet-Size": str(len(image.data)),
-            "X-Pet-Sha256": image.sha256,
-            "X-Pet-Force": "1" if force else "0",
-        }
+        headers["Content-Length"] = str(len(data))
         # The device may have a whole slot to copy before it answers.
         self._request("POST", "ota", content=body(), headers=headers, timeout=180)
         return len(data)

@@ -129,7 +129,17 @@ def test_ota_sends_only_what_changed(board):
         assert board.flash.read_bytes()[at : at + len(image.data)] == image.data
     for count in (0, 5000, 2**20 + 1):  # the last one is one sector in 32 bits
         with pytest.raises(Rejected, match="fit"):
-            d._request("GET", "ota/sectors", params={"count": count})
+            d._request("GET", "ota/hashes", params={"count": count})
+
+
+def test_ota_copies_sectors_that_moved(board):
+    """A larger app moves what is behind it. The device has that, only elsewhere."""
+    image = board.image("2.0.0", moved=True)
+    at = (image.data.index(b"ballast:") // 4096 + 1) * 4096
+    assert image.data[at : at + 8 * 4096] == image.data[4096 : 9 * 4096]
+    assert board.dev.push(image) < 5 * 4096
+    board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
+    assert board.flash.read_bytes()[0x200000:][: len(image.data)] == image.data
 
 
 def test_interrupted_ota_leaves_no_image_to_roll_back_to(board):
@@ -174,6 +184,8 @@ def test_app_is_linked_last():
     text = text[text.index("Linker script and memory map") :]
     at = {name: int(re.search(rf"^ +0x([0-9a-f]+) +{name}$", text, re.M)[1], 16) for name in ("app_main", "pet_start", "httpd_start")}
     assert at["app_main"] > max(at["pet_start"], at["httpd_start"])
+    # The app's constants end with room to grow, or more of them would move what ESP-IDF has behind them.
+    assert re.search(r"^ +0x[0-9a-f]{4,12}0000 +\. = ALIGN \(0x10000\)$", text, re.M)
     image = (BUILD / "pet-test.bin").read_bytes()
     assert image.index(b"Crash when the app starts") > image.index(b"unknown command")
 
