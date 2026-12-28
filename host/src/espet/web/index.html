@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>espet</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<nav id="side">
+  <a class="brand" href="#/">espet</a>
+  <div class="heading"><h2>Devices</h2><button id="scan" class="small">Search</button></div>
+  <div id="devices"></div>
+  <form id="open" class="inline">
+    <input id="address" placeholder="Address, ID or serial port" aria-label="Address, ID or serial port" required autocapitalize="off" spellcheck="false">
+    <button class="small">Open</button>
+  </form>
+  <div class="links">
+    <a href="#/setup">Set up a device</a>
+    <a href="#/firmware">Update a project</a>
+    <a href="#/defaults">WiFi and broker</a>
+  </div>
+</nav>
+<aside id="jobs" aria-label="Activity" aria-live="polite"></aside>
+<main id="page" tabindex="-1"></main>
+<dialog id="ask">
+  <form method="dialog">
+    <p id="question"></p>
+    <div class="buttons"><button value="no">Cancel</button><button value="yes" class="danger" id="yes"></button></div>
+  </form>
+</dialog>
+</body>
+</html>

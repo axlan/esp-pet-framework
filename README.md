@@ -8,7 +8,7 @@ what makes it different:
 - Updates over the network that undo themselves if the new firmware is bad
 - Safe mode when the app keeps crashing, and reports of where it crashed
 - Typed settings and commands, available over HTTP, MQTT and serial, and from the
-  `espet` command line tool
+  `espet` command line tool or its web page
 
 `components/esp_pet` is the ESP-IDF component. `host` is `espet`, a command
 line tool and Python library.
@@ -144,10 +144,27 @@ Ways back, mildest first: `espet rollback`, `espet clear-app` (keeps WiFi and
 MQTT), `espet factory-reset`. `CONFIG_PET_BUTTON_GPIO` adds a button: hold 3 s
 to open setup, 10 s to erase everything.
 
+## Web page
+
+```sh
+espet gui
+```
+
+opens a page at `http://127.0.0.1:8071` that does what the commands below do: find and
+set up devices, settings, commands, WiFi, live log, updates, releases, traces and crashes.
+The requests to devices come from `espet`, not from the browser, so it reaches the same
+devices, also over MQTT or a cable. A release that it serves ends when it is closed.
+
+Only this PC can open the page. `espet gui --host 0.0.0.0` lets everyone on the network
+open it, for example on a phone, at the address that it prints. There is no login, so do
+this only on a network you trust. From another PC, forwarding the port is safer:
+`ssh -L 8071:127.0.0.1:8071 <pc>`, with `espet gui --no-browser` there.
+
 ## `espet`
 
 | Command | Purpose |
 |---|---|
+| `gui [--host 0.0.0.0] [--port N] [--no-browser]` | The web page |
 | `find` | Devices seen by mDNS, MQTT and WiFi scan |
 | `setup [--all]` | Connect new devices, through their setup network, or a cable with `--port` |
 | `info [--tasks]` | Status, or CPU and stack use per task |
@@ -177,10 +194,53 @@ to open setup, 10 s to erase everything.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
 - `setup` without `--port` takes this PC off its own WiFi for a moment, and puts
-  it back. NetworkManager may allow that only from the desktop, not over SSH.
+  it back. NetworkManager may allow that only from the desktop, not over SSH:
+  see [Permissions](#permissions).
 - `MQTT_HOSTNAME`, `MQTT_PORT`, `MQTT_USE_TLS`, `MQTT_USERNAME`,
   `MQTT_PASSWORD`, `ESPET_WIFI_SSID` and `ESPET_WIFI_PASSWORD` override the
   saved configuration.
+
+### Permissions
+
+`espet` and `espet gui` do not need `sudo`. If they are refused something, allow it to
+your user once.
+
+**WiFi**, to find and join setup networks. NetworkManager asks polkit, which by default
+wants an administrator's password outside a desktop session, as over SSH. This rule
+allows your user to scan, to connect, and to add and remove saved networks:
+
+```sh
+sudo tee /etc/polkit-1/rules.d/50-espet.rules >/dev/null <<EOF
+polkit.addRule(function(action, subject) {
+    var allowed = [
+        "org.freedesktop.NetworkManager.wifi.scan",
+        "org.freedesktop.NetworkManager.network-control",
+        "org.freedesktop.NetworkManager.settings.modify.system"
+    ];
+    if (subject.user == "$USER" && allowed.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+```
+
+It applies at once, to every program your user runs, and not only to `espet`. Check it
+from the session that was refused. These three should say `yes`:
+
+```sh
+nmcli general permissions | grep -E 'wifi.scan|network-control|modify.system'
+```
+
+If they do not, `journalctl -u polkit` shows mistakes in the rule. To undo it, delete the
+file. The rule needs polkit 0.106 or later (`pkaction --version`), which Debian has since
+version 12 and Ubuntu since 23.10.
+
+**Serial ports**, for `--port`: join the group that owns the port, then log in again.
+That is `dialout` on Debian and Ubuntu, and `uucp` on Arch (`ls -l /dev/ttyUSB0`).
+
+```sh
+sudo usermod -aG dialout $USER
+```
 
 ## Interfaces
 
@@ -228,6 +288,9 @@ There is **no login**. Use it only on a network you trust:
   too. `CONFIG_PET_SETUP_AP_PASSWORD` sets a password.
 - A web page you visit while on the same network cannot use `/api/pet/`: writes
   need a header that browsers do not send across sites.
+- `espet gui` has no login either. It answers only this PC unless started with
+  `--host`, and refuses requests from other web pages, but other users of the same PC
+  can use it. It never shows saved passwords.
 - MQTT passwords and WiFi keys are not encrypted in flash.
 - The log can be read by anyone on your network. Do not log secrets, or set
   `CONFIG_PET_LOG=n`.

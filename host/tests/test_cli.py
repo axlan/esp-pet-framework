@@ -8,7 +8,7 @@ from contextlib import contextmanager
 import pytest
 from fake import FakeDevice
 
-from espet import builds, cli, crash, device, discover, release, settings, setup, softap
+from espet import builds, cli, crash, device, discover, ops, release, settings, setup, softap
 from espet.discover import Found
 from espet.errors import EspetError, NotFound, RolledBack
 from espet.image import Image
@@ -70,8 +70,8 @@ def test_dangerous_commands_ask_first(monkeypatch, capsys, dev):
 def test_a_command_that_may_have_run_is_not_sent_again(monkeypatch, capsys, dev):
     monkeypatch.setenv("MQTT_HOSTNAME", "127.0.0.1")
     monkeypatch.setattr(discover, "resolve", lambda n: Found(id=dev.id, host=dev.host))
-    monkeypatch.setattr(cli, "Device", lambda host: device.Device(host, timeout=0.3))
-    monkeypatch.setattr(cli, "Broker", lambda cfg: pytest.fail("fell back to MQTT"))
+    monkeypatch.setattr(ops, "Device", lambda host: device.Device(host, timeout=0.3))
+    monkeypatch.setattr(ops, "Broker", lambda cfg: pytest.fail("fell back to MQTT"))
     dev.delay_cmd = 1
     assert run(monkeypatch, capsys, "cmd", "proj", "echo", "value=4")[0] == 3
     assert sum(p == "cmd/echo" for _, p, _ in dev.requests) == 1
@@ -87,7 +87,7 @@ def test_mqtt_arguments_are_sent_as_text(monkeypatch):
         collect = lambda self, seconds: {"p-000001": {"info": {"project": "p"}, "online": True}}
         cmd = lambda self, *a: sent.append(a) or {}
 
-    monkeypatch.setattr(cli, "Broker", FakeBroker)
+    monkeypatch.setattr(ops, "Broker", FakeBroker)
     monkeypatch.setattr(discover, "Broker", lambda cfg: pytest.fail("connected twice"))
     cli.run_command("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"}, "mqtt")
     assert sent == [("p-000001", "wifi-add", {"ssid": "x", "password": "12345678"})]

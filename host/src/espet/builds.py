@@ -20,20 +20,28 @@ def folder() -> Path:
     return Path(base) / "espet" / "builds"
 
 
+def digest(elf: Path) -> str:
+    return hashlib.sha256(elf.read_bytes()).hexdigest()
+
+
 def archive(image_path: Path, image: Image) -> Path | None:
     """Keeps the ELF file next to an image. None if there is none that belongs to it."""
     elf = image_path.with_suffix(".elf")
-    if not elf.is_file() or hashlib.sha256(elf.read_bytes()).hexdigest() != image.elf_sha256:
+    if not elf.is_file() or digest(elf) != image.elf_sha256:
         return None
-    project = folder() / image.project
-    kept = project / f"{image.elf_sha256[:ID_LENGTH]}.elf"
-    project.mkdir(parents=True, exist_ok=True)
+    return keep(elf, image.elf_sha256, image.project)
+
+
+def keep(elf: Path, sha256: str, project: str) -> Path:
+    group = folder() / project
+    kept = group / f"{sha256[:ID_LENGTH]}.elf"
+    group.mkdir(parents=True, exist_ok=True)
     if not kept.exists():
         tmp = kept.with_suffix(".tmp")
         shutil.copyfile(elf, tmp)
         tmp.replace(kept)
     os.utime(kept)  # so that the ones installed last survive
-    for old in sorted(project.glob("*.elf"), key=lambda p: p.stat().st_mtime, reverse=True)[KEEP:]:
+    for old in sorted(group.glob("*.elf"), key=lambda p: p.stat().st_mtime, reverse=True)[KEEP:]:
         old.unlink()
     return kept
 
@@ -43,8 +51,8 @@ def find(build_id: str) -> Path | None:
     if len(build_id) < 8 or not all(c in "0123456789abcdef" for c in build_id):
         return None  # it came from a device, and goes into a pattern
     found = list(folder().glob(f"*/{build_id[:ID_LENGTH]}*.elf"))
-    return found[0] if len(found) == 1 else None
+    return found[0] if len({p.name for p in found}) == 1 else None
 
 
 def matches(elf: Path, build_id: str) -> bool:
-    return hashlib.sha256(elf.read_bytes()).hexdigest().startswith(build_id)
+    return digest(elf).startswith(build_id)

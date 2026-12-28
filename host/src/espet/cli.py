@@ -7,20 +7,20 @@ import signal
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+import webbrowser
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import typer
 
-from . import builds, crash as crashes, discover, log as logs, release as rel, settings, setup as prov, softap, trace as traces
+from . import builds, crash as crashes, discover, log as logs, ops, release as rel, settings, setup as prov, softap, trace as traces
 from .broker import Broker
-from .cable import SerialDevice, is_port
-from .device import Device
+from .cable import is_port
 from .elf import Elf
-from .errors import EspetError, NoAnswer, NotFound, Rejected
+from .errors import EspetError, NotFound, Rejected
 from .image import Image
+from .ops import connect
 
 app = typer.Typer(no_args_is_help=True, help="Set up, configure and update esp_pet devices.", pretty_exceptions_enable=False)
 config_app = typer.Typer(no_args_is_help=True, help="Read and change device settings.")
@@ -66,27 +66,8 @@ def parse_pairs(pairs: list[str]) -> dict[str, str]:
     return out
 
 
-def connect(name: str) -> Device:
-    if is_port(name):
-        return SerialDevice(name)
-    return Device(discover.resolve(name).host)
-
-
 def run_command(name: str, command: str, args: dict[str, str], via: str = "auto") -> dict:
-    """HTTP first, then MQTT for a device this PC cannot reach directly."""
-    if via != "mqtt":
-        try:
-            return connect(name).cmd(command, args)  # the device converts text to what it needs
-        except NoAnswer:
-            raise  # it may have run already, so do not send it a second time
-        except NotFound:
-            if via == "http" or not settings.load().mqtt.host or is_port(name) or discover.looks_like_host(name):
-                raise
-            note("Not reachable over HTTP, trying MQTT.")
-    cfg = settings.load()
-    with Broker(cfg.mqtt) as b:
-        device = discover.pick(discover.on_broker(b), name)
-        return b.cmd(device.id, command, args)
+    return ops.run_command(name, command, args, via, note)
 
 
 def simple(name: str, command: str, done: str, args: dict[str, str] | None = None) -> None:
@@ -217,18 +198,7 @@ def info(
         flat += [[f"{k}.{k2}", str(v2)] for k, v in i.items() if isinstance(v, dict) for k2, v2 in v.items()]
         emit(i, table(flat))
         return
-    a = dev.cmd("tasks")
-    if "total" not in a:
-        raise EspetError("the firmware needs CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y")
-    time.sleep(seconds)
-    b = dev.cmd("tasks")
-    span = (b["total"] - a["total"]) % 2**32 or 1  # 32-bit microseconds
-    start = {t["name"]: t["runtime"] for t in a["tasks"]}
-    out = [
-        {**t, "cpu_percent": round(100 * ((t["runtime"] - start.get(t["name"], 0)) % 2**32) / span, 2)}
-        for t in b["tasks"]
-    ]
-    out.sort(key=lambda t: -t["cpu_percent"])
+    out = ops.measure_tasks(dev, seconds)
     rows = [["TASK", "PRIORITY", "STACK FREE", "CPU %"]]
     rows += [[t["name"], str(t["priority"]), str(t["stack_free"]), f"{t['cpu_percent']:.2f}"] for t in out]
     emit(out, table(rows) + "\nCPU is a percentage of one core.")
@@ -328,21 +298,7 @@ def ota(
         emit({"ok": True, "id": i["id"], "version": i["version"]}, f"{i['id']} confirmed {i['version']}")
         return
 
-    targets = [d for d in discover.mdns(3) if d.project == img.project]
-    if not targets:
-        raise NotFound(f"no {img.project} devices found")
-
-    def one(d: discover.Found) -> dict:
-        try:
-            with Device(d.host) as dev:
-                i = dev.ota(img, force, status=lambda t: note(f"{d.id}: {t}"))
-            return {"ok": True, "id": d.id, "version": i["version"]}
-        except EspetError as e:
-            return {"ok": False, "id": d.id, "error": str(e), "code": e.exit_code}
-
-    note(f"Installing {img.version} on {', '.join(d.id for d in targets)}")
-    with ThreadPoolExecutor(4) as pool:
-        results = list(pool.map(one, targets))
+    results = ops.update_all(img, force, note)
     emit(results, "\n".join(f"{r['id']}: " + (f"confirmed {r['version']}" if r["ok"] else f"FAILED: {r['error']}") for r in results))
     if codes := [r["code"] for r in results if not r["ok"]]:
         raise typer.Exit(max(codes))
@@ -602,6 +558,32 @@ def wifi_forget(
     if not ssid:
         confirm(f"Remove every network from {device}? It will need to be set up again.", yes)
     simple(device, "wifi-forget", "Removed.", {"ssid": ssid} if ssid else {})
+
+
+@app.command()
+def gui(
+    port: Annotated[int, typer.Option(help="Port on this PC. 0: any free one")] = 8071,
+    host: Annotated[str, typer.Option(help="Address to serve on. 0.0.0.0 lets the whole network use the page")] = "127.0.0.1",
+    browser: Annotated[bool, typer.Option(help="Open the page in the default browser")] = True,
+) -> None:
+    """Do all of this from a web page. Only this PC can open it, unless --host says otherwise."""
+    from . import gui as web
+
+    with web.Server(port, host) as server:
+        # Being told to stop also ends a release that is being served.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+        emit({"url": server.url}, f"Serving {server.url}")
+        sys.stdout.flush()
+        if host not in ("127.0.0.1", "localhost"):
+            note("warning: there is no login. Anyone on this network can use the page, and with it your devices.")
+        note("Press Ctrl-C to stop.")
+        if browser:
+            webbrowser.open(server.url)
+        try:
+            while True:
+                time.sleep(1)
+        except KeyboardInterrupt:
+            pass
 
 
 def main() -> None:

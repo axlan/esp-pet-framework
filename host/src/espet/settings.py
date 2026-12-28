@@ -61,6 +61,11 @@ def path() -> Path:
     return Path(base) / "espet" / "config.toml"
 
 
+def overridden() -> list[str]:
+    """Environment variables that take the place of saved values."""
+    return [var for var in ENV if var in os.environ]
+
+
 def load() -> Settings:
     s = Settings()
     if path().exists():

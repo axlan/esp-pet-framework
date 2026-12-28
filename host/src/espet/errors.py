@@ -27,3 +27,11 @@ class Rejected(EspetError):
     def __init__(self, message: str, status: int = 0):
         super().__init__(message)
         self.status = status
+
+
+class NoElf(EspetError):
+    """The ELF file of a build is needed, and not archived on this PC."""
+
+    def __init__(self, build: str):
+        super().__init__(f"the ELF file of build {build} is not archived on this PC")
+        self.build = build
