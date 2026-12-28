@@ -148,6 +148,14 @@ static size_t elsewhere(const char *format, ...)
     return n;
 }
 
+static void levels(void)
+{
+    CHECK(log_line_level("E (%lu) %s: x") == 1);
+    CHECK(log_line_level("\033[0;33mW (12) wifi: x") == 2);
+    CHECK(log_line_level("V (1) a: b") == 5);
+    CHECK(!log_line_level("Error (1)") && !log_line_level("") && !log_line_level("\033[0") && !log_line_level("I "));
+}
+
 int main(void)
 {
     RUN(numbers);
@@ -155,6 +163,7 @@ int main(void)
     RUN(strings_without_an_end);
     RUN(what_does_not_fit_is_missing_at_the_end);
     RUN(rare_formats_are_refused);
+    RUN(levels);
     CHECK(elsewhere("%d", 1) == 0);  // a format string that the ELF file may not have
     return 0;
 }

@@ -1,44 +1,26 @@
-// Keeps the last log lines, to be read over the network or from a core dump.
+// Records log lines without formatting them. See policy/log_args.h.
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_attr.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
 #include "pet_priv.h"
-#include "policy/text_ring.h"
+#include "pet_record.h"
+#include "policy/log_args.h"
 
-#define SIZE CONFIG_PET_LOG_SIZE
-_Static_assert(!(SIZE & (SIZE - 1)), "CONFIG_PET_LOG_SIZE must be a power of two");
-
-// The host finds it in core dumps by this name.
-COREDUMP_DRAM_ATTR union {
-    text_ring_t ring;
-    char room[sizeof(text_ring_t) + SIZE];
-} pet_log_text;
-
-static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+PET_RECORDER(s_recorder, pet_log_records, CONFIG_PET_LOG_SIZE);
 static vprintf_like_t s_console;
-static atomic_int s_level = CONFIG_PET_LOG_ESP_LEVEL;
+static atomic_int s_level = CONFIG_PET_LOG_ESP_LEVEL, s_console_level = CONFIG_PET_LOG_CONSOLE_LEVEL;
 
-static void put(const char *text, size_t len)
-{
-    portENTER_CRITICAL(&s_lock);
-    text_ring_put(&pet_log_text.ring, SIZE, text, len);
-    portEXIT_CRITICAL(&s_lock);
-}
+extern const char _rodata_start, _rodata_end;  // the constants of this firmware, from ESP-IDF's linker script
 
-// Runs on the task that logs, and never logs or waits itself.
-static void capture(const char *format, va_list args)
+static int level_of(const char *format, va_list args)
 {
-    int level = log_line_level(format);
 #if CONFIG_LOG_VERSION == 2
     // A line comes in three calls: this one, the message, and the line end. The
     // task has locked the console meanwhile.
     static atomic_int current = ESP_LOG_INFO;
-    bool whole = false;
     if (!strncmp(format, "%s%c ", 5)) {
         va_list peek;
         va_copy(peek, args);
@@ -47,35 +29,45 @@ static void capture(const char *format, va_list args)
         va_end(peek);
         current = log_line_level(start);
     }
-    level = current;
+    return current;
 #else
-    bool whole = true;
-    if (!level) level = ESP_LOG_INFO;  // esp_log_write() with text of its own
-#endif
-    bool keep = level <= s_level, trace = false;
-#if CONFIG_PET_TRACE
-    trace = level <= pet_trace_text_level();
-#endif
-    if (!keep && !trace) return;
-    char line[CONFIG_PET_LOG_ESP_LINE + 1];
-    int n = vsnprintf(line, sizeof(line), format, args);
-    if (n <= 0) return;
-    size_t len = log_strip_color(line);
-    if (n >= (int)sizeof(line) && whole && len) line[len - 1] = '\n';
-    if (keep) put(line, len);
-#if CONFIG_PET_TRACE
-    if (trace) pet_trace_text(line, len);
+    int level = log_line_level(format);
+    return level ? level : ESP_LOG_INFO;  // esp_log_write() with text of its own
 #endif
 }
 
-static int hook(const char *format, va_list args)
+static void keep(const char *format, va_list args)
 {
+    uint8_t line[TRACE_MAX_PAYLOAD];
     va_list copy;
     va_copy(copy, args);
-    int n = s_console(format, args);
-    if (!xPortInIsrContext()) capture(format, copy);
+    size_t len = log_args_pack(line, sizeof(line), &_rodata_start, &_rodata_end, format, copy);
     va_end(copy);
-    return n;
+    if (!len) {  // finished text, after an address of 0
+        memset(line, 0, 4);
+        char *text = (char *)line + 4;
+        int room = sizeof(line) - 4;
+        va_copy(copy, args);
+        int n = vsnprintf(text, room, format, copy);
+        va_end(copy);
+        if (n <= 0) return;
+        len = 4 + (n < room ? n : room - 1);
+#if CONFIG_LOG_VERSION != 2
+        if (n >= room) line[len - 1] = '\n';  // else the host waits for the rest
+#endif
+    }
+    pet_record(&s_recorder, PET_LOG_LINE, line, len);
+}
+
+// Runs on the task that logs, and never logs itself.
+static int hook(const char *format, va_list args)
+{
+    if (!xPortInIsrContext()) {
+        int level = level_of(format, args);
+        if (level <= s_level) keep(format, args);  // first, as the console may have to wait
+        if (level > s_console_level) return 0;
+    }
+    return s_console(format, args);
 }
 
 void pet_log_init(void)
@@ -83,11 +75,13 @@ void pet_log_init(void)
     if (!s_console) s_console = esp_log_set_vprintf(hook);  // pet_start() may be tried again
 }
 
-void pet_log_configure(void) { s_level = (int)pet_get_int("log_esp"); }
-
-size_t pet_log_size(void) { return SIZE; }
-
-size_t pet_log_read(uint32_t *pos, char *out, uint32_t *lost)
+void pet_log_configure(void)
 {
-    return text_ring_read(&pet_log_text.ring, SIZE, pos, out, lost);
+    s_level = (int)pet_get_int("log_esp");
+    s_console_level = (int)pet_get_int("log_console");
+}
+
+size_t pet_log_read(bool more, uint32_t from, pet_record_part_t *out, size_t room)
+{
+    return pet_record_read(&s_recorder, more, from, out, room);
 }

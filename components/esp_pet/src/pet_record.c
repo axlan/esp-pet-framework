@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "pet_priv.h"
@@ -75,8 +76,9 @@ size_t pet_record_read(pet_recorder_t *r, bool more, uint32_t from, pet_record_p
         len = gone < len ? len - gone : 0;
         memmove(out->records, out->records + gone, len);
     }
-    memcpy(out->magic, "PTR1", 4);
+    memcpy(out->magic, "PTR2", 4);
     out->boot_id = pet_boot_id();
+    memcpy(out->build, esp_app_get_description()->app_elf_sha256, sizeof(out->build));
     out->from = from;
     out->head = head;
     return sizeof(*out) + len;

@@ -8,13 +8,14 @@ import sys
 import tempfile
 import time
 import webbrowser
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import typer
 
-from . import builds, crash as crashes, discover, log as logs, ops, release as rel, settings, setup as prov, softap, trace as traces
+from . import builds, crash as crashes, discover, ops, release as rel, settings, setup as prov, softap, trace as traces
 from .broker import Broker
 from .cable import is_port
 from .elf import Elf
@@ -356,37 +357,43 @@ def log(
     device: DeviceArg,
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until interrupted")] = False,
     crash: Annotated[bool, typer.Option("--crash", help="What was logged before the last crash")] = False,
-    elf: Annotated[Optional[Path], typer.Option(help="With --crash: ELF file of the firmware that crashed", exists=True, dir_okay=False)] = None,
+    elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware", exists=True, dir_okay=False)] = None,
 ) -> None:
     """Show the last lines a device logged.
 
-    The setting `log_esp` selects how much of it is kept.
+    This needs the ELF file of the firmware, which has the text. The setting
+    `log_esp` selects how much is kept.
     """
     if is_port(device):
         raise EspetError("over a cable, use a serial monitor")
-    if follow and crash or elf and not crash:
-        raise EspetError("--elf goes with --crash, and --follow without it")
+    if follow and crash:
+        raise EspetError("--follow cannot be combined with --crash")
     dev = connect(device)
     if crash:
         file = firmware_elf(dev.cmd("crash-info")["build_id"], elf, required=True)
-        text = logs.from_dump(file.read_bytes(), dev.coredump())
-        emit({"log": text}, text.rstrip("\n"))
+        lines = traces.log_from_dump(file.read_bytes(), dev.coredump())
+        emit(log_json(lines), traces.text(lines).rstrip("\n"))
         return
-    text, cursor, _ = dev.log()
+    decoder = traces.Decoder(elf_finder(elf))
+    lines = traces.read_log(decoder, dev)
     if not follow:
-        emit({"log": text}, text.rstrip("\n"))
+        emit(log_json(lines), traces.text(lines).rstrip("\n"))
         return
-    reachable = True
+    reachable, lost = True, 0
     try:
         while True:
-            if text:
-                print(json.dumps({"log": text}) if Out.json else text, end="\n" if Out.json else "", flush=True)
+            if Out.json:
+                for line in log_json(lines):
+                    print(json.dumps(line), flush=True)
+            else:
+                print(traces.text(lines), end="", flush=True)
             time.sleep(0.5)
-            text = ""
+            lines = []
             try:
-                text, cursor, lost = dev.log(cursor)
-                if lost:
-                    note(f"... {lost} bytes were overwritten before they could be read")
+                lines = traces.read_log(decoder, dev)
+                if decoder.lost > lost:
+                    note(f"... {decoder.lost - lost} bytes were overwritten before they could be read")
+                    lost = decoder.lost
                 if not reachable:
                     note("... connected again")
                 reachable = True
@@ -398,6 +405,14 @@ def log(
         pass
 
 
+def log_json(lines: list[traces.Event]) -> list[dict]:
+    return [{"time": e.time, "task": e.task, "text": e.value} for e in lines]
+
+
+def elf_finder(given: Path | None) -> Callable[[str], Elf]:
+    return lambda build: Elf(firmware_elf(build, given, required=True).read_bytes())
+
+
 @app.command()
 def trace(
     device: DeviceArg,
@@ -406,18 +421,15 @@ def trace(
     crash: Annotated[bool, typer.Option("--crash", help="What was recorded before the last crash")] = False,
     elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware", exists=True, dir_okay=False)] = None,
 ) -> None:
-    """Show values, events and task switches that a device recorded.
+    """Show values, events, log lines and task switches that a device recorded.
 
-    The settings `trace_tasks` and `trace_esp` select whether task switches and
-    log lines take part.
+    The setting `trace_tasks` turns task switches off.
     """
     if is_port(device):
         raise EspetError("this needs the network")
     if crash and seconds:
         raise EspetError("--seconds cannot be combined with --crash")
     dev = connect(device)
-    build = (dev.cmd("crash-info") if crash else dev.info())["build_id"]
-    firmware = firmware_elf(build, elf, required=True).read_bytes()
     events: list[traces.Event] = []
 
     def show(new: list[traces.Event]) -> None:
@@ -430,16 +442,17 @@ def trace(
                     print(e, flush=True)
 
     if crash:
-        show(traces.from_dump(firmware, dev.coredump()))
+        file = firmware_elf(dev.cmd("crash-info")["build_id"], elf, required=True)
+        show(traces.from_dump(file.read_bytes(), dev.coredump()))
     else:
-        decoder = traces.Decoder(Elf(firmware))
+        lost = 0
         try:
-            for new in decoder.follow(dev, seconds):
+            for new, lost in traces.follow(dev, elf_finder(elf), seconds):
                 show(new)
         except KeyboardInterrupt:
             pass
-        if decoder.lost:
-            note(f"note: {decoder.lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE sets the buffer size")
+        if lost:
+            note(f"note: {lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE and CONFIG_PET_LOG_SIZE set the buffer sizes")
     switches = sum(e.kind == "switch" for e in events)
     span = events[-1].time - events[0].time if events else 0
     if output:

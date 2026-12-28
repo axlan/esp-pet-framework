@@ -9,7 +9,7 @@
 #include "freertos/FreeRTOS.h"
 #include "policy/trace_ring.h"
 
-enum { PET_VALUE, PET_BEGIN, PET_END, PET_TEXT, PET_RENAME, PET_SWITCH };  // PET_SWITCH + core
+enum { PET_VALUE, PET_BEGIN, PET_END, PET_LOG_LINE, PET_RENAME, PET_SWITCH };  // PET_SWITCH + core
 
 #define PET_RECORD_TASKS 31  // this number itself stands for interrupts
 #define PET_RECORD_NAME 16
@@ -47,6 +47,7 @@ typedef struct {
     uint32_t boot_id;
     uint32_t from, head;  // position of the first record, and of the next one written
     uint64_t tail_time;   // the time `from` counts from, if records were missed
+    uint8_t build[8];     // the start of the ELF file's hash
     char tasks[PET_RECORD_TASKS][PET_RECORD_NAME];
     uint8_t records[];
 } pet_record_part_t;      // the host reads this, see trace.py

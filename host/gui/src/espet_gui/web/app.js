@@ -456,7 +456,7 @@ function wifiTab(body, name, dev) {
 function logTab(body, name, dev) {
   const pre = el('pre', { tabIndex: 0 }), out = outcome(), old = el('pre', { hidden: true }), crashed = outcome()
   const [follow, following] = check('Follow', { checked: true })
-  let cursor = '', away = false
+  let cursor = '', away = false, wanted = ''  // the build whose ELF file was asked for
   const add = t => {
     const end = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8
     pre.append(t)
@@ -465,7 +465,7 @@ function logTab(body, name, dev) {
   }
   body.append(
     card('Live', el('div', { class: 'buttons' }, follow, el('button', { type: 'button', class: 'small', onclick: () => pre.replaceChildren() }, 'Clear')), out, pre,
-      el('p', { class: 'soft' }, 'The setting log_esp selects how much of ESP-IDF’s own messages is kept.')),
+      el('p', { class: 'soft' }, 'The setting log_esp selects how much is kept.')),
     card('Before the last crash', el('div', { class: 'buttons' }, action('Load', crashed, async () => {
       old.textContent = (await api('GET', `${dev}/crash/log`)).text
       old.hidden = false
@@ -477,12 +477,17 @@ function logTab(body, name, dev) {
       if (over()) return
       if (r.lost) add(`… ${r.lost} bytes were overwritten before they could be read\n`)
       if (away) out.say('')
+      wanted = ''
       away = false
       cursor = r.cursor
       if (r.text) add(r.text)
     } catch (e) {
-      if (!over()) out.say(e.message, 'bad')
+      if (over()) return
       away = true
+      if (e.kind === 'NoElf' && e.build === wanted) return  // keeps the file input as it is
+      out.say(e.message, 'bad')
+      wanted = e.kind === 'NoElf' ? e.build : ''
+      if (wanted) out.append(elfPicker(wanted, () => out.say('')))
     }
   })
 }
@@ -533,7 +538,7 @@ function traceTab(body, name, dev) {
     const format = e => ({ value: `${e.name} = ${e.value}`, begin: `▸ ${e.name}`, end: `◂ ${e.name}`, log: e.value })[e.kind] ?? e.name
     result.replaceChildren(card('Recorded',
       el('p', {}, `${r.total} events and ${r.switches} task switches over ${r.seconds.toFixed(2)} s.`),
-      r.lost > 0 && el('p', { class: 'notice warn' }, `${r.lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE sets the buffer size.`),
+      r.lost > 0 && el('p', { class: 'notice warn' }, `${r.lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE and CONFIG_PET_LOG_SIZE set the buffer sizes.`),
       el('div', { class: 'buttons' }, action('Save for Perfetto', out, () => download(`jobs/${started.job}/file`)),
         el('span', { class: 'soft' }, 'Open the file at ', el('a', { href: 'https://ui.perfetto.dev', target: '_blank', rel: 'noreferrer' }, 'ui.perfetto.dev'), ' to see everything on a time line.')),
       r.total > r.events.length && el('p', { class: 'soft' }, `The last ${r.events.length} events:`),

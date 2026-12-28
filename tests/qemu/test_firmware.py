@@ -9,7 +9,7 @@ import httpx
 import pytest
 from conftest import BUILD, HOST, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, log, trace
+from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, trace
 from espet.elf import Elf
 from espet.errors import NoAnswer
 from espet.release import Server, announce
@@ -98,7 +98,13 @@ def test_http_api(board):
 
 
 def test_good_ota_is_confirmed_and_can_be_undone(board):
+    asked = []
+    decoder = trace.Decoder(lambda build: asked.append(build) or Elf((BUILD / "pet-test.elf").read_bytes()))
+    decoder.read(board.dev.log)
     i = board.dev.ota(board.image("2.0.0"), timeout=150)
+    # The version in the text is that of the ELF file, which is the same one here.
+    assert "image not confirmed yet" in trace.text(decoder.read(board.dev.log))
+    assert asked[1:] == [i["build_id"]] != asked[:1]
     assert i["version"] == "2.0.0" and i["ota"]["slot"] == "ota_1" and i["ota"]["confirmed"]
     board.power_off()
     board.power_on()
@@ -296,15 +302,21 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
         d.cmd("crash-info")
     d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
     board.wait(lambda i: i["mqtt"]["connected"])
-    text, cursor, _ = d.log()
+    decoder = trace.Decoder(lambda build: Elf(elf.read_bytes()))
+
+    def new() -> str:
+        return trace.text(decoder.read(d.log))
+
+    text = new()
     assert "pet: pet-test-" in text and "pet_mqtt: connected\n" in text and "\033" not in text
     d.cmd("echo", {"value": 1})
-    assert d.log(cursor)[0].endswith("pet_cmd: running echo\n") and len(d.log(cursor)[0]) < 100
+    text = new()
+    assert text.endswith("pet_cmd: running echo\n") and len(text) < 100
     d.set_config({"log_esp": 2})
-    cursor = d.log()[1]
+    new()
     d.cmd("echo", {"value": 1})
-    assert "running echo" not in d.log(cursor)[0]
-    d.set_config({"log_esp": 3})
+    assert "running echo" not in new()
+    d.set_config({"log_esp": 5})
     d.cmd("crash")
     board.wait_boot(2)
     board.wait(lambda i: i["mqtt"]["connected"])
@@ -314,9 +326,9 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
     dump = board.folder / "core.bin"
     dump.write_bytes(d.coredump())
     text = crash.report(elf, dump, i["chip"])
-    before = log.from_dump(elf.read_bytes(), dump.read_bytes())
+    before = trace.text(trace.log_from_dump(elf.read_bytes(), dump.read_bytes()))
     assert before.endswith("pet_cmd: running crash\n") and "SAFE" not in before
-    assert d.log(cursor)[2] == 0 and "last reset: panic" in d.log(cursor)[0]  # a new start, not a gap
+    assert "last reset: panic" in new() and not decoder.lost  # a new start, not a gap
     assert "crash_task" in text and "esp_pet" in text
 
     def retained() -> dict | None:
@@ -332,17 +344,42 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
     assert not d.info()["coredump"] and retained() is None
 
 
+def test_log_lines_are_what_the_console_shows(board):
+    d = board.dev
+    decoder = trace.Decoder(lambda build: Elf((BUILD / "pet-test.elf").read_bytes()))
+
+    def console() -> list[str]:
+        text = board.log_path.read_text(errors="replace").replace("\r", "")
+        return re.sub(r"\033\[[0-9;]*m", "", text).splitlines()
+
+    decoder.read(d.log)
+    d.cmd("log-all")
+    time.sleep(1)
+    lines = [e.value for e in decoder.read(d.log) if "httpd_" not in e.value]  # it notes closed connections at any time
+    assert len(lines) == 8 and not decoder.lost, lines
+    shown = console()
+    whole = [n for n in lines if "xxx" not in n]
+    assert [n for n in shown if n in whole] == whole
+    (cut,) = set(lines) - set(whole)
+    assert cut.endswith("x…") and len(cut) > 200 and any(n.startswith(cut[:-1]) for n in shown)
+    assert "no prefix 5" in lines and any("is rare" in n for n in lines)
+
+    d.set_config({"log_console": 2})
+    before = len(console())
+    d.cmd("log-all")
+    time.sleep(1)
+    quiet = "\n".join(console()[before:])
+    assert "test: -1 4000000000" in quiet and "test: 44 " in quiet and "constant" not in quiet and "no prefix" not in quiet
+    assert len([e for e in decoder.read(d.log) if "test: " in e.value or "ram tag" in e.value]) == 6
+
+
 def test_trace(board):
     d = board.dev
     firmware = (BUILD / "pet-test.elf").read_bytes()
-    decoder = trace.Decoder(Elf(firmware))
+    decoder = trace.Decoder(lambda build: Elf(firmware))
 
     def new() -> list[trace.Event]:
-        events, more = [], True
-        while more:
-            part, more = decoder.part(d.trace(decoder.cursor))
-            events += part
-        return events
+        return decoder.read(d.trace)
 
     def points(events: list[trace.Event]) -> list[tuple]:
         return [(e.kind, e.name, e.value) for e in events if e.kind not in ("switch", "log")]
@@ -369,19 +406,21 @@ def test_trace(board):
         ("event", "short", None),
         ("end", "trace command", None),
     ]
-    (line,) = [e.value for e in events if e.kind == "log" and "test:" in e.value]
-    assert line.startswith("W (") and line.endswith("test: a warning, 7")
+    both = [e for new, _ in trace.follow(d, lambda build: Elf(firmware), 0) for e in new]
+    names = [e.value if e.kind == "log" else e.name for e in both if e.kind != "switch"]
+    at = next(i for i, n in enumerate(names) if str(n).endswith("test: a warning, 7"))
+    assert names[at - 1] == "nothing special" and names[at + 1] == "inline"  # the same clock
     assert next(e.where for e in events if e.name == "inline").startswith("trace.cpp:")
     assert [e.task for e in events if e.name == "short"] == ["first", "second", "third"]
     assert {e.task for e in events if e.name == "small"} == {"httpd"}
     ran = [(e.core, e.task) for e in events if e.kind == "switch"]
     assert {"IDLE0", "IDLE1", "httpd", "second"} <= {task for _, task in ran}
 
-    d.set_config({"trace_tasks": False, "trace_esp": 0})
+    d.set_config({"trace_tasks": False})
     new()
     d.cmd("trace")
     events = new()
-    assert len(events) == 16 and not {"switch", "log"} & {e.kind for e in events}
+    assert len(events) == 16 and "switch" not in {e.kind for e in events}
 
     boots = board.boots()
     d.cmd("trace")
@@ -389,6 +428,8 @@ def test_trace(board):
     board.wait_boot(boots + 1)
     board.wait()
     events = trace.from_dump(firmware, d.coredump())
+    assert events[-1].value.endswith("running crash") and "a warning, 7" in "".join(str(e.value) for e in events)
+    events = [e for e in events if e.kind != "log"]
     assert points(events[-16:]) == points(events[-32:-16]) and events[-1].name == "trace command"
     assert [e.task for e in events[-5:]] == ["httpd", "first", "second", "third", "httpd"]
 

@@ -9,11 +9,15 @@ if(CONFIG_PET_SERIAL)
 endif()
 
 if(CONFIG_PET_LOG)
-    list(APPEND optional "src/pet_log.c" "src/policy/text_ring.c")
+    list(APPEND optional "src/pet_log.c" "src/policy/log_args.c")
 endif()
 
 if(CONFIG_PET_TRACE)
-    list(APPEND optional "src/pet_trace.c" "src/pet_record.c" "src/policy/trace_ring.c")
+    list(APPEND optional "src/pet_trace.c")
+endif()
+
+if(CONFIG_PET_LOG OR CONFIG_PET_TRACE)
+    list(APPEND optional "src/pet_record.c" "src/policy/trace_ring.c")
 endif()
 
 # ESP-IDF 6 moved these to managed components. See idf_component.yml.

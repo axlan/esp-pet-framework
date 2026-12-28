@@ -35,16 +35,12 @@ esp_err_t pet_crash_clear(void);
 
 // log
 void pet_log_init(void);
-void pet_log_configure(void);            // apply the setting
-size_t pet_log_size(void);
-// Text written after *pos, up to pet_log_size(). See text_ring_read().
-size_t pet_log_read(uint32_t *pos, char *out, uint32_t *lost);
+void pet_log_configure(void);            // apply the settings
+size_t pet_log_read(bool more, uint32_t from, pet_record_part_t *out, size_t room);    // see pet_record_read()
 
 // trace
-size_t pet_trace_read(bool more, uint32_t from, pet_record_part_t *out, size_t room);  // see pet_record_read()
-void pet_trace_configure(void);          // apply the settings
-int pet_trace_text_level(void);
-void pet_trace_text(const char *text, size_t len);
+size_t pet_trace_read(bool more, uint32_t from, pet_record_part_t *out, size_t room);
+void pet_trace_configure(void);          // apply the setting
 
 // net
 esp_err_t pet_net_start(void);

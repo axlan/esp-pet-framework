@@ -2,10 +2,12 @@ import json
 import struct
 
 import pytest
+from fake import part, record
 from test_cli import clean, dev, run  # noqa: F401  (fixtures)
 
 from espet import trace
-from espet.trace import BEGIN, END, RENAME, SWITCH, TEXT, VALUE, Decoder
+from espet.errors import Rejected
+from espet.trace import BEGIN, END, LINE, RENAME, SWITCH, VALUE, Decoder
 
 
 class Firmware:
@@ -20,23 +22,13 @@ class Firmware:
 TEMP, WORK = b"\0\0", b"\x08\0"
 
 
-def record(kind, task, dt, payload=b""):
-    time = b""
-    while dt > 0x7F:
-        time += bytes([dt & 0x7F | 0x80])
-        dt >>= 7
-    body = bytes([kind << 5 | task]) + time + bytes([dt]) + payload
-    return bytes([len(body) + 1]) + body
-
-
-def part(start, records, head=None, tail_time=0, boot=1, tasks=("app", "IDLE0")):
-    names = b"".join(t.encode().ljust(16, b"\0") for t in tasks).ljust(31 * 16, b"\0")
-    return trace.PART.pack(b"PTR1", boot, start, start + len(records) if head is None else head, tail_time, names) + records
+def decoder():
+    return Decoder(lambda build: Firmware())
 
 
 def test_decodes_across_replies():
-    d = Decoder(Firmware())
-    data = record(VALUE, 0, 300, TEMP + struct.pack("<i", -4)) + record(SWITCH + 1, 1, 5) + record(TEXT, 0, 1, b"W (1) a: b\n")
+    d = decoder()
+    data = record(VALUE, 0, 300, TEMP + struct.pack("<i", -4)) + record(SWITCH + 1, 1, 5) + record(LINE, 0, 1, bytes(4) + b"W (1) a: b\n")
     cut = len(data) - 4
     first, more = d.part(part(0, data[:cut], head=len(data), tail_time=1_000_000))
     assert more and d.cursor == f"00000001-{cut}"
@@ -49,7 +41,7 @@ def test_decodes_across_replies():
 
 
 def test_lost_records_and_restarts():
-    d = Decoder(Firmware())
+    d = decoder()
     d.part(part(0, record(BEGIN, 0, 10, WORK)[:3], head=5))  # the rest is overwritten
     events, _ = d.part(part(100, record(END, 0, 1, WORK), tail_time=5_000_000))
     assert d.lost == 97 and events[0].time == 5.000001
@@ -63,7 +55,7 @@ def test_reused_task_numbers_keep_their_earlier_names():
         record(VALUE, 0, 1, WORK), record(RENAME, 0, 0, b"two".ljust(16, b"\0")),
         record(VALUE, 0, 1, WORK), record(VALUE, 31, 1, WORK),
     ])  # fmt: skip
-    events, _ = Decoder(Firmware()).part(part(0, data, tasks=("three",)))
+    events, _ = decoder().part(part(0, data, tasks=("three",)))
     assert [e.task for e in events] == ["one", "two", "three", "interrupt"]
 
 
@@ -73,7 +65,7 @@ def test_perfetto_file(tmp_path):
         record(SWITCH, 0, 9), record(BEGIN, 0, 10, WORK), record(VALUE, 0, 10, TEMP + struct.pack("<i", 3)),
         record(END, 0, 10, WORK), record(SWITCH, 1, 10), record(SWITCH, 0, 50),
     ])  # fmt: skip
-    events, _ = Decoder(Firmware()).part(part(0, data))
+    events, _ = decoder().part(part(0, data))
     trace.save(events, tmp_path / "t.json")
     out = json.loads((tmp_path / "t.json").read_text())["traceEvents"]
     ran = [(e["tid"], e["name"], round(e["ts"]), round(e["dur"])) for e in out if e["ph"] == "X"]
@@ -81,6 +73,33 @@ def test_perfetto_file(tmp_path):
     assert [e["tid"] for e in out if e["ph"] == "M" and e["args"]["name"] == "Core 0"] == [1]
     assert [e["ph"] for e in out if e["ph"] in "BE"] == ["B", "E"]
     assert next(e for e in out if e["ph"] == "C")["args"] == {"value": 3.0}
+
+
+def test_an_update_needs_another_elf_file():
+    asked = []
+    d = Decoder(lambda build: asked.append(build) or Firmware())
+    d.part(part(0, b"", build="11" * 8))
+    d.part(part(0, record(BEGIN, 0, 1, WORK), build="11" * 8))
+    d.part(part(0, b"", boot=2, build="22" * 8))
+    assert asked == ["11" * 8, "22" * 8]
+
+
+def test_log_lines_are_part_of_a_trace():
+    class Dev:
+        def log(self, cursor):
+            return part(0, record(LINE, 0, 20, bytes(4) + b"I (1) a: b\n"))
+
+        def trace(self, cursor):
+            return part(0, record(BEGIN, 0, 10, WORK) + record(END, 0, 20, WORK))
+
+    class NoLog(Dev):
+        def log(self, cursor):
+            raise Rejected("nothing here", 404)
+
+    ((events, lost),) = trace.follow(Dev(), lambda build: Firmware(), 0)
+    assert [e.kind for e in events] == ["begin", "log", "end"] and not lost
+    ((events, _),) = trace.follow(NoLog(), lambda build: Firmware(), 0)
+    assert [e.kind for e in events] == ["begin", "end"]
 
 
 def test_trace_needs_the_elf_file(monkeypatch, capsys, dev):  # noqa: F811
@@ -104,17 +123,17 @@ def test_fetches_everything_there_was():
             return reply
 
     for grows in (0, 100):  # it also ends while new records keep coming
-        d = Decoder(Firmware())
-        events = [e for new in d.follow(Dev(grows), 0) for e in new]
+        d = decoder()
+        events = d.read(Dev(grows).trace)
         assert d.end == 8192 and len(events) == 8192 // len(one)
 
 
 @pytest.mark.parametrize("data", [b"\0", b"\1", b"\3\x20\x80", record(VALUE, 0, 1, b"\xff\xff")])
 def test_damaged_records(data):
     with pytest.raises(trace.EspetError, match="damaged"):
-        Decoder(Firmware()).part(part(0, data))
+        decoder().part(part(0, data))
 
 
 def test_other_formats_are_refused():
     with pytest.raises(trace.EspetError, match="another format"):
-        Decoder(Firmware()).part(b"PTR2" + part(0, b"")[4:])
+        decoder().part(b"PTR1" + part(0, b"")[4:])

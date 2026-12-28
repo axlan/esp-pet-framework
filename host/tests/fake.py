@@ -2,9 +2,27 @@
 
 import http.server
 import json
+import struct
 import threading
 
 from zeroconf import ServiceInfo, Zeroconf
+
+
+def record(kind, task, dt, payload=b""):
+    """As trace_ring.c writes it."""
+    time = b""
+    while dt > 0x7F:
+        time += bytes([dt & 0x7F | 0x80])
+        dt >>= 7
+    body = bytes([kind << 5 | task]) + time + bytes([dt]) + payload
+    return bytes([len(body) + 1]) + body
+
+
+def part(start, records, head=None, tail_time=0, boot=1, tasks=("app", "IDLE0"), build="0123456789abcdef"):
+    """A reply to GET log or trace."""
+    names = b"".join(t.encode().ljust(16, b"\0") for t in tasks).ljust(31 * 16, b"\0")
+    head = start + len(records) if head is None else head
+    return struct.pack("<4sIIIQ8s", b"PTR2", boot, start, head, tail_time, bytes.fromhex(build)) + names + records
 
 
 class FakeDevice:
@@ -15,7 +33,9 @@ class FakeDevice:
         self.delay_cmd = 0
         self.mqtt_works = True
         self.crash = None
-        self.log = b"I (1) a: b\n"
+        self.build = "0123456789abcdef"
+        self.boot = 1
+        self.lines = ["I (1) a: b\n"]
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -51,12 +71,14 @@ class FakeDevice:
         if path == "info":
             configured = bool(self.config["framework"]["mqtt_host"])
             return 200, {
-                "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99, "build_id": "0123456789abcdef",
+                "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99, "build_id": self.build,
                 "mqtt": {"configured": configured, "connected": configured and self.mqtt_works},
             }  # fmt: skip
         if path.startswith("log"):
-            at = int(path.partition("after=")[2] or 0)
-            return 200, self.log[at:], {"X-Pet-Cursor": str(len(self.log)), "X-Pet-Lost": "0"}
+            data = b"".join(record(3, 0, 1000, bytes(4) + t.encode()) for t in self.lines)
+            boot, _, at = path.partition("after=")[2].partition("-")
+            at = int(at) if boot == f"{self.boot:08x}" else 0
+            return 200, part(at, data[at:], boot=self.boot, build=self.build)
         if path == "schema":
             args = [{"name": "value", "type": "int", "help": "", "required": True}]
             return 200, {

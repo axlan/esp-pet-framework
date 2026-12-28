@@ -126,8 +126,8 @@ the device, so `espet` needs that file: see `crash` below. Without the option, t
 points compile to nothing.
 
 Task switches fill the buffer (`CONFIG_PET_TRACE_SIZE`) fastest. The setting
-`trace_tasks` turns them off. `trace_esp` selects which ESP-IDF log lines are recorded
-as well: by default warnings and errors.
+`trace_tasks` turns them off. Log lines have a buffer of their own, and are shown
+together with the trace.
 
 ## What happens when things go wrong
 
@@ -200,9 +200,13 @@ this only on a network you trust. From another PC, forwarding the port is safer:
 - To share these files between PCs, or back them up, set `ESPET_BUILDS` to a folder on
   a network drive. Keep it private: ELF files contain any password compiled in.
   `devices` in there lists what is in use. Delete the file of a device that is gone.
-- `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`). To make it reach
-  further back, keep only warnings with `espet config set <device> log_esp=2`, or
-  nothing with 0. The console still shows everything.
+- `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`), about 150 lines. To
+  make it reach further back, keep only warnings with `espet config set <device>
+  log_esp=2`. The device keeps numbers and addresses instead of text, so `log` needs
+  the ELF file of the firmware, like `crash`.
+- A task that logs waits while the line goes out on the serial console, about 5 ms.
+  Keeping it for `log` takes a small part of that. `log_console=2` shows only
+  warnings on the console, and `log_console=0` nothing.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
 - `ota` sends only the 4 KB sectors that the device does not have yet. The app is
   linked behind the framework, so a change of the app is usually small. The app is
@@ -267,8 +271,7 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 | Request | |
 |---|---|
 | `GET info`, `schema`, `config`, `coredump` | |
-| `GET log` | Last log lines, as text. `?after=` with the `X-Pet-Cursor` of an earlier reply returns only what is new |
-| `GET trace` | Recorded events, for `espet` |
+| `GET log`, `trace` | Log lines and recorded events, for `espet`, which has the text from the ELF file |
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
 | `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |

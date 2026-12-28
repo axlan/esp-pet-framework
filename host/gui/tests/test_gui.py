@@ -8,6 +8,7 @@ import pytest
 from fake import FakeDevice
 from test_cable import Board
 from test_cli import clean, dev  # noqa: F401  (fixtures)
+from test_log import make_elf
 
 from espet import builds, crash, discover, ops, release, settings, setup, softap
 from espet.discover import Found
@@ -74,8 +75,16 @@ def test_device(web, dev):  # noqa: F811
     assert r.status_code == 400 and r.json() == {"error": "unknown setting 'bad'", "kind": "Rejected"}
     assert web.patch(f"{at}/config", content=b"[1]").status_code == 400
     assert web.post(f"{at}/cmd/echo", json={"value": "4"}).json() == {"value": 4}
-    log = web.get(f"{at}/log").json()
-    assert log["text"] == "I (1) a: b\n" and web.get(f"{at}/log", params={"after": log["cursor"]}).json()["text"] == ""
+    r = web.get(f"{at}/log")
+    assert r.json()["kind"] == "NoElf" and r.json()["build"] == dev.build
+    dev.build = hashlib.sha256(make_elf()).hexdigest()[:16]
+    assert web.post("api/elf", params={"build": dev.build}, content=make_elf()).status_code == 200
+    pages = [web.get(f"{at}/log").json() for _ in range(2)]
+    dev.lines.append("I (2) c: d\n")
+    for log in pages:  # each reads on by itself
+        assert log["text"] == "I (1) a: b\n"
+        new = [web.get(f"{at}/log", params={"after": log["cursor"]}).json()["text"] for _ in range(2)]
+        assert new == ["I (2) c: d\n", ""]
     assert web.get("api/devices/127.0.0.1:1/info").status_code == 502
 
 

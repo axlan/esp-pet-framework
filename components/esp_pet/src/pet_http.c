@@ -283,7 +283,7 @@ static esp_err_t get_coredump(httpd_req_t *req)
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
 }
 
-#if CONFIG_PET_LOG
+#if CONFIG_PET_LOG || CONFIG_PET_TRACE
 // ?after=<boot id>-<position> continues where an earlier reply ended.
 static bool continues(httpd_req_t *req, uint32_t *position)
 {
@@ -298,42 +298,28 @@ static bool continues(httpd_req_t *req, uint32_t *position)
     return true;
 }
 
-// Without a query, everything kept. The X-Pet-Cursor of the reply goes into the next one.
-static esp_err_t get_log(httpd_req_t *req)
+static esp_err_t send_records(httpd_req_t *req, size_t (*read)(bool, uint32_t, pet_record_part_t *, size_t))
 {
-    char cursor[24], lost_text[12];
-    uint32_t pos = 0, lost;
-    bool more = continues(req, &pos);
-    char *text = malloc(pet_log_size());
-    if (!text) return httpd_resp_send_500(req);
-    size_t len = pet_log_read(&pos, text, &lost);
-    snprintf(cursor, sizeof(cursor), "%08x-%u", (unsigned)pet_boot_id(), (unsigned)pos);
-    snprintf(lost_text, sizeof(lost_text), "%u", more ? (unsigned)lost : 0);
-    httpd_resp_set_type(req, "text/plain; charset=utf-8");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "X-Pet-Cursor", cursor);
-    httpd_resp_set_hdr(req, "X-Pet-Lost", lost_text);
-    esp_err_t err = httpd_resp_send(req, text, len);
-    free(text);
-    return err;
-}
-#endif
-
-#if CONFIG_PET_TRACE
-static esp_err_t get_trace(httpd_req_t *req)
-{
-    enum { ROOM = CONFIG_PET_TRACE_SIZE < 4096 ? CONFIG_PET_TRACE_SIZE : 4096 };  // the rest with the next request
+    enum { ROOM = 4096 };  // the rest with the next request
     uint32_t from = 0;
     bool more = continues(req, &from);
     pet_record_part_t *part = malloc(sizeof(*part) + ROOM);
     if (!part) return httpd_resp_send_500(req);
-    size_t len = pet_trace_read(more, from, part, ROOM);
+    size_t len = read(more, from, part, ROOM);
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_send(req, (const char *)part, len);
     free(part);
     return err;
 }
+#endif
+
+#if CONFIG_PET_LOG
+static esp_err_t get_log(httpd_req_t *req) { return send_records(req, pet_log_read); }
+#endif
+
+#if CONFIG_PET_TRACE
+static esp_err_t get_trace(httpd_req_t *req) { return send_records(req, pet_trace_read); }
 #endif
 
 // Leads to the page. On the setup network everything does: a phone asks for some

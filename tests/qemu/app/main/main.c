@@ -72,11 +72,27 @@ static esp_err_t trace(const cJSON *args, cJSON *result, void *ctx)
     PET_TRACE_VALUE("sum", 1.25 + small);
     PET_TRACE_EVENT("nothing special");
     ESP_LOGW("test", "a warning, %d", 7);
-    ESP_LOGI("test", "not worth it");
     trace_from_cpp();
     return ESP_OK;
 }
 static const pet_command_t TRACE = {.name = "trace", .help = "Record one of everything", .handler = trace};
+
+static esp_err_t log_all(const cJSON *args, cJSON *result, void *ctx)
+{
+    static char tag[] = "ram tag";  // not a constant
+    char text[] = {'n', 'o', ' ', 'e', 'n', 'd'};
+    static char longest[300];
+    memset(longest, 'x', sizeof(longest) - 1);
+    ESP_LOGE("test", "%d %u %5d|%-5d|%05d %x %#X %o %c %%", -1, 4000000000u, 42, 42, 42, 255, 255, 8, 'c');
+    ESP_LOGW("test", "%hhd %hu %ld %lld %llx %zu %p", 300, 70000, -5L, -(1LL << 40), 1ULL << 63, sizeof(text), text);
+    ESP_LOGI("test", "%f %.2f %8.3f|%e %g %+.1f", 1.5, 2.005, -3.14159, 12345.678, 0.0001, 7.25);
+    ESP_LOGI(tag, "%s|%10s|%-10s|%.3s|%.*s|%*d", "constant", tag, "left", "cut off", 6, text, 6, 1);
+    ESP_LOGI("test", "%a is rare", 1.0);
+    ESP_LOGI("test", "%s", longest);
+    esp_log_write(ESP_LOG_INFO, "test", "no prefix %d\n", 5);
+    return ESP_OK;
+}
+static const pet_command_t LOG_ALL = {.name = "log-all", .help = "Log one of everything", .handler = log_all};
 
 static esp_err_t hang(const cJSON *args, cJSON *result, void *ctx)
 {
@@ -183,6 +199,7 @@ void app_main(void)
     pet_register_command(&HANG);
     pet_register_command(&BLOCK);
     pet_register_command(&TRACE);
+    pet_register_command(&LOG_ALL);
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;
     ESP_ERROR_CHECK(pet_start(&cfg));

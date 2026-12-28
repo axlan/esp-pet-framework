@@ -50,6 +50,14 @@ class Elf:
                 return self.data[at : at + size]
         return None
 
+    def string(self, address: int) -> bytes | None:
+        """A constant of the firmware."""
+        for kind, offset, start, _, length, *_ in self._table(28, 42, "<8I"):
+            if kind == 1 and start <= address < start + length:
+                end = self.data.find(b"\0", offset + address - start, offset + length)
+                return self.data[offset + address - start : end] if end >= 0 else None
+        return None
+
 
 def variable(firmware: Elf, dump: Elf, name: str) -> bytes | None:
     """The value of a global variable at the moment of the crash."""

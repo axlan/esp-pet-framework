@@ -89,10 +89,9 @@ class Device:
     def coredump(self) -> bytes:
         return self._request("GET", "coredump", timeout=60).content
 
-    def log(self, cursor: str = "") -> tuple[str, str, int]:
-        """Log text since `cursor`, the new cursor, and how many bytes were missed in between."""
-        r = self._request("GET", "log", params={"after": cursor} if cursor else {})
-        return r.content.decode(errors="replace"), r.headers["X-Pet-Cursor"], int(r.headers["X-Pet-Lost"])
+    def log(self, cursor: str = "") -> bytes:
+        """Log lines since `cursor`, for trace.Decoder."""
+        return self._request("GET", "log", params={"after": cursor} if cursor else {}).content
 
     def trace(self, cursor: str = "") -> bytes:
         """Recorded events, for trace.Decoder."""

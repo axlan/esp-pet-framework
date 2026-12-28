@@ -132,7 +132,8 @@ menu "ESP Pet framework"
         bool "Keep the last log lines in RAM"
         default y
         help
-            For `espet log`, and to see what was logged before a crash.
+            For `espet log`, and to see what was logged before a crash. Lines are
+            not kept as text, so espet needs the ELF file of the firmware.
 
     config PET_LOG_SIZE
         int "Log buffer size in bytes, a power of two"
@@ -144,27 +145,26 @@ menu "ESP Pet framework"
             table and needs about 20 KB for other things.
 
     config PET_LOG_ESP_LEVEL
-        int "ESP-IDF log lines to keep (0: none, 1: errors ... 5: verbose)"
+        int "Log lines to keep (0: none, 1: errors ... 5: all that ESP-IDF lets through)"
         depends on PET_LOG
-        default 3
+        default 5
         range 0 5
         help
             Default of the setting `log_esp`, and in use until settings are
-            loaded. A lower level makes the buffer reach further back. Lines
-            still appear on the console.
+            loaded. A lower level makes the buffer reach further back.
 
-    config PET_LOG_ESP_LINE
-        int "Longest log line to keep"
+    config PET_LOG_CONSOLE_LEVEL
+        int "Log lines to show on the console (0: none, 1: errors ... 5: all)"
         depends on PET_LOG
-        default 120
-        range 40 240
+        default 5
+        range 0 5
         help
-            Longer lines are cut. Every task that logs needs about 100 bytes more
-            stack than this.
+            Default of the setting `log_console`, and in use until settings are
+            loaded. A task that logs has to wait for the console, but not for the
+            log buffer.
 
     config PET_TRACE
         bool "Record trace points"
-        depends on PET_LOG
         default n
         help
             For esp_pet_trace.h and `espet trace`.
@@ -183,15 +183,6 @@ menu "ESP Pet framework"
         default y
         help
             The setting `trace_tasks` turns it off while the device runs.
-
-    config PET_TRACE_ESP_LEVEL
-        int "ESP-IDF log lines to record too (0: none, 1: errors ... 5: verbose)"
-        depends on PET_TRACE
-        default 2
-        range 0 5
-        help
-            Default of the setting `trace_esp`. This is a second copy, with exact
-            times. The log buffer has its own setting, `log_esp`.
 
     config PET_TASK_STACK
         int "Supervisor task stack size"

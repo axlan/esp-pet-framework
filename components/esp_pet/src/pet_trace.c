@@ -1,4 +1,4 @@
-// Trace points, task switches and log lines in one buffer.
+// Trace points and task switches in one buffer.
 #include "sdkconfig.h"
 #if CONFIG_PET_TRACE_TASKS
 #include "pet_trace_freertos.h"  // before FreeRTOS.h
@@ -10,7 +10,6 @@
 #include "pet_record.h"
 
 PET_RECORDER(s_recorder, pet_trace_records, CONFIG_PET_TRACE_SIZE);
-static volatile int s_text_level = CONFIG_PET_TRACE_ESP_LEVEL;
 
 static void IRAM_ATTR record(int kind, uint16_t id, const void *value, uint32_t len)
 {
@@ -28,10 +27,6 @@ pet_trace_scope_t IRAM_ATTR pet_trace_begin_(uint16_t id)
 }
 
 void IRAM_ATTR pet_trace_end_(pet_trace_scope_t *scope) { record(PET_END, scope->id, NULL, 0); }
-
-int pet_trace_text_level(void) { return s_text_level; }
-
-void pet_trace_text(const char *text, size_t len) { pet_record(&s_recorder, PET_TEXT, text, len); }
 
 #if CONFIG_PET_TRACE_TASKS
 static volatile bool s_switches = true;
@@ -51,7 +46,6 @@ void IRAM_ATTR pet_trace_switched_in(void)
 
 void pet_trace_configure(void)
 {
-    s_text_level = (int)pet_get_int("trace_esp");
 #if CONFIG_PET_TRACE_TASKS
     s_switches = pet_get_bool("trace_tasks");
 #endif

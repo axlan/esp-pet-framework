@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from espet import builds, crash as crashes, discover, log as logs, ops, release as rel, settings, setup as prov, softap, trace as traces
+from espet import builds, crash as crashes, discover, ops, release as rel, settings, setup as prov, softap, trace as traces
 from espet.broker import Broker
 from espet.cable import SerialDevice, is_port
 from espet.device import Device
@@ -93,6 +93,10 @@ def elf_of(build: str) -> Path:
     return elf
 
 
+def load_elf(build: str) -> Elf:
+    return Elf(elf_of(build).read_bytes())
+
+
 def check_port(name: str) -> None:
     """Refuses pyserial's other URLs, as spy:// writes to any file."""
     if not re.match(r"/dev/|COM\d+$|(socket|rfc2217)://", name):
@@ -107,6 +111,7 @@ class Backend:
         self._temp = tempfile.TemporaryDirectory(prefix="espet-gui-")
         self.folder = Path(self._temp.name)
         self._hosts: dict[str, tuple[str, float]] = {}  # ID: address ("" for none), and until when to believe it
+        self._logs: dict[str, traces.Decoder] = {}
         self._ports: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
     def close(self) -> None:
@@ -194,8 +199,15 @@ class Backend:
 
     def log(self, q: dict, name: str) -> dict:
         with self.connect(name) as dev:
-            text, cursor, lost = dev.log(q.get("after", ""))
-        return {"text": text, "cursor": cursor, "lost": lost}
+            key = q.get("after") or uuid.uuid4().hex  # each open page reads on by itself
+            decoder = self._logs.get(key) or traces.Decoder(load_elf)
+            before = decoder.lost
+            text = traces.text(traces.read_log(decoder, dev))
+        self._logs.pop(key, None)
+        self._logs[key] = decoder
+        while len(self._logs) > 20:
+            self._logs.pop(next(iter(self._logs)), None)  # of a page closed long ago
+        return {"text": text, "cursor": key, "lost": decoder.lost - before}
 
     # -------------------------------------------------------------- crashes
 
@@ -217,7 +229,7 @@ class Backend:
     def crash_log(self, q: dict, name: str) -> dict:
         with self.connect(name) as dev:
             elf = elf_of(dev.cmd("crash-info")["build_id"])
-            return {"text": logs.from_dump(elf.read_bytes(), dev.coredump())}
+            return {"text": traces.text(traces.log_from_dump(elf.read_bytes(), dev.coredump()))}
 
     def crash_report(self, body: dict, name: str) -> dict:
         def work(job: Job) -> dict:
@@ -260,15 +272,13 @@ class Backend:
         def work(job: Job) -> dict:
             lost = 0
             with self.connect(name) as dev:
-                build = (dev.cmd("crash-info") if crash else dev.info())["build_id"]
-                firmware = elf_of(build).read_bytes()
                 if crash:
-                    events = traces.from_dump(firmware, dev.coredump())
+                    elf = elf_of(dev.cmd("crash-info")["build_id"])
+                    events = traces.from_dump(elf.read_bytes(), dev.coredump())
                 else:
-                    decoder, events = traces.Decoder(Elf(firmware)), []
-                    for new in decoder.follow(dev, seconds, job.stop.is_set):
+                    events = []
+                    for new, lost in traces.follow(dev, load_elf, seconds, job.stop.is_set):
                         events += new
-                    lost = decoder.lost
             path = self.folder / f"{job.id}.json"
             traces.save(events, path)
             job.file = f"{plain(name)}-trace.json", path.read_bytes()

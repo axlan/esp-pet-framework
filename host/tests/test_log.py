@@ -1,10 +1,11 @@
+import json
 import struct
 
 import pytest
-from test_cli import clean, dev, run  # noqa: F401  (fixtures)
+from fake import part, record
+from test_cli import build_id, clean, dev, run  # noqa: F401  (fixtures)
 
-from espet import log
-from espet.device import Device
+from espet import builds, cli, log, trace
 from espet.elf import Elf
 from espet.errors import EspetError
 
@@ -24,45 +25,122 @@ def make_elf(symbol: str = "", address: int = 0, size: int = 0, memory: bytes = 
     return header + body + sections
 
 
-def ring(size: int, written: str, begun: int = 0) -> bytes:
-    text = bytearray(size)
-    for i, c in enumerate(written.encode()):
-        text[i % size] = c
-    return struct.pack("<II", len(written) + begun, len(written)) + text
+FLASH = 0x3F400000
+
+
+def firmware(*strings: bytes) -> tuple[Elf, list[int]]:
+    """With these constants, and their addresses."""
+    memory, at = b"", []
+    for s in strings:
+        at.append(FLASH + len(memory))
+        memory += s + b"\0"
+    return Elf(make_elf(address=FLASH, memory=memory)), at
+
+
+def i(v: int) -> bytes:
+    return struct.pack("<I", v % 2**32)
+
+
+def q(v: int) -> bytes:
+    return struct.pack("<Q", v % 2**64)
+
+
+def f(v: float) -> bytes:
+    return struct.pack("<d", v)
+
+
+def s(text: bytes) -> bytes:
+    return bytes([len(text)]) + text
 
 
 @pytest.mark.parametrize(
-    "written, begun, want",
+    "form, args, want",
     [
-        ("", 0, ""),
-        ("one\ntwo\n", 0, "one\ntwo\n"),
-        ("one\ntwo\n", 8, "one\ntwo\n"),  # a third was on its way, into free room
-        ("one\ntwo\n", 9, "two\n"),
-        ("a\n" * 8, 0, "a\n" * 8),
-        ("a\n" * 8, 3, "a\n" * 6),
-        ("0123456\n" * 3, 0, "0123456\n"),
-        ("0123456\n" * 3, 2, "0123456\n"),
+        (b"100%%\n", b"", "100%\n"),
+        (b"%d %u %5d|%-5d|%05d", i(-1) + i(-1) + i(42) * 3, "-1 4294967295    42|42   |00042"),
+        (b"%x %#X %#x %o %i", i(255) * 2 + i(0) + i(8) + i(7), "ff 0XFF 0 10 7"),
+        (b"%hhd %hhu %hd %hu", i(300) + i(-1) + i(40000) + i(70000), "44 255 -25536 4464"),
+        (b"%lld %llu %jx %ld %zu", q(-5) + q(-1) + q(1 << 40) + i(-5) + i(6), "-5 18446744073709551615 10000000000 -5 6"),
+        (b"%f %.2f %8.3f|%e %G", f(1.5) + f(2.25) + f(-3.14159) + f(12345.678) + f(0.5), "1.500000 2.25   -3.142|1.234568e+04 0.5"),
+        (b"%c%c %p", i(65) + i(66) + i(0x3FFB0000), "AB 0x3ffb0000"),
+        (b"%s|%6s|%-6s|%.2s|%.s", s(b"") + s(b"abc") * 4, "|   abc|abc   |ab|"),
+        (b"%*d|%*d|%.*f|%.*s|%.*s", i(4) + i(1) + i(-4) + i(1) + i(1) + f(0.25) + i(2) + s(b"ab") + i(-1) + s(b"abc"), "   1|1   |0.2|ab|abc"),
+        (b"\033[0;32mI (%lu) %s: x\033[0m\n", i(12) + s(b"tag"), "I (12) tag: x\n"),
+        (b"%d %d %% %s\n", i(1), "1 … % …\n"),  # the rest did not fit
+        (b"%s %d\n", b"\xfeabc", "abc… …\n"),
+        ("%d °C\n".encode(), i(20), "20 °C\n"),
     ],
 )
-def test_log_from_core_dump(written, begun, want):
-    firmware = make_elf("pet_log_text", 0x3FFB0010, 24)
-    dump = b"IDF header " + make_elf(address=0x3FFB0010, memory=ring(16, written, begun))
-    assert log.from_dump(firmware, dump) == want
+def test_formats_as_c_does(form, args, want):
+    elf, (at,) = firmware(form)
+    assert log.finish(i(at) + args, elf) == want
 
 
-def test_missing_log_is_explained():
+def test_constants_come_from_the_elf_file():
+    elf, (form, tag) = firmware(b"%s: %.3s\n", b"wifi")
+    assert log.finish(i(form) + b"\xff" + i(tag) + b"\xff" + i(tag), elf) == "wifi: wif\n"
+    assert log.finish(i(form) + b"\xff" + i(1) + s(b""), elf) == "<0x1>: \n"
+    assert "no text at 0x5" in log.finish(i(5), elf)
+    assert log.finish(i(0) + b"\033[0;31mfinished %d\033[0m\n", elf) == "finished %d\n"
+
+
+def test_lines_in_pieces():
+    """As ESP-IDF's log version 2 sends them, here from two tasks at once."""
+    elf, at = firmware(b"%c (%d) ", b"value %d", b"\n")
+    pieces = [(0, i(at[0]) + i(73) + i(5)), (1, i(0) + b"other\n"), (0, i(at[1]) + i(7)), (0, i(at[2]))]
+    d = trace.Decoder(lambda build: elf)
+    events, _ = d.part(part(0, b"".join(record(trace.LINE, task, 1, p) for task, p in pieces)))
+    assert [(e.task, e.value) for e in events] == [("IDLE0", "other"), ("app", "I (5) value 7")]
+
+
+def test_log_from_core_dump():
+    data = record(trace.LINE, 0, 5, i(0) + b"one\n") + record(trace.LINE, 1, 5, i(0) + b"two\n")
+    names = b"app".ljust(16, b"\0") + b"main".ljust(30 * 16, b"\0")
+    size, tail = 64, 50  # the records wrap
+    ring = bytearray(size)
+    for k, b in enumerate(data):
+        ring[(tail + k) % size] = b
+    memory = names + struct.pack("<IIQQ", tail + len(data), tail, 1_000_000, 1_000_010) + ring
+    elf = make_elf("pet_log_records", 0x3FFB0010, len(memory))
+    dump = b"IDF header " + make_elf(address=0x3FFB0010, memory=memory)
+    events = trace.log_from_dump(elf, dump)
+    assert [(e.time, e.task, e.value) for e in events] == [(1.000005, "app", "one"), (1.00001, "main", "two")]
+    with pytest.raises(EspetError, match="no trace"):
+        trace.from_dump(elf, dump)
+
+
+def test_missing_log_is_explained(monkeypatch):
     dump = make_elf(address=0x3FFB0000, memory=bytes(8))
     with pytest.raises(EspetError, match="CONFIG_PET_LOG"):
-        log.from_dump(make_elf("other", 0x3FFB0000, 8), dump)
-    with pytest.raises(EspetError, match="CONFIG_PET_LOG"):
-        log.from_dump(make_elf("pet_log_text", 0x3FFC0000, 8), dump)
+        trace.log_from_dump(make_elf("other", 0x3FFB0000, 8), dump)
     assert Elf(make_elf("other")).symbol("the") is None
 
 
-def test_log(monkeypatch, capsys, dev):  # noqa: F811
-    assert run(monkeypatch, capsys, "log", dev.host)[1] == "I (1) a: b\n"
-    with Device(dev.host) as d:
-        _, cursor, _ = d.log()
-        dev.log += b"I (2) c: d\n"
-        assert d.log(cursor)[0] == "I (2) c: d\n"
+def test_log(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
+    code, _, err = run(monkeypatch, capsys, "log", dev.host)
+    assert code == 1 and dev.build in err and "--elf" in err
+    file = tmp_path / "fw.elf"
+    file.write_bytes(make_elf())
+    dev.build = build_id(make_elf())
+    assert run(monkeypatch, capsys, "log", dev.host, "--elf", str(file))[1] == "I (1) a: b\n"
+    builds.keep(file, builds.digest(file), "proj")
+    dev.lines.append("I (2) c: d\n")
+    assert run(monkeypatch, capsys, "log", dev.host)[1] == "I (1) a: b\nI (2) c: d\n"
+    out = json.loads(run(monkeypatch, capsys, "--json", "log", dev.host)[1])
+    assert out[1] == {"time": 0.002, "task": "app", "text": "I (2) c: d"}
     assert run(monkeypatch, capsys, "log", dev.host, "--crash", "-f")[0] == 1
+
+
+def test_follow_goes_on_after_a_restart(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
+    file = tmp_path / "fw.elf"
+    file.write_bytes(make_elf())
+    dev.build = build_id(make_elf())
+    steps = [lambda: dev.lines.append("I (2) c: d\n"), lambda: None, lambda: (setattr(dev, "boot", 2), setattr(dev, "lines", ["new\n"]))]
+
+    def sleep(_):
+        if not steps:
+            raise KeyboardInterrupt
+        steps.pop(0)()
+
+    monkeypatch.setattr(cli.time, "sleep", sleep)
+    assert run(monkeypatch, capsys, "log", dev.host, "-f", "--elf", str(file))[1] == "I (1) a: b\nI (2) c: d\nnew\n"
