@@ -14,6 +14,12 @@ device, set up WiFi and MQTT, and the device appeared in Home Assistant by itsel
 3 from an Android phone, where the page opened by itself, then MQTT setup from a PC
 with `espet config set`. 3 has not been run from an iPhone.
 
+Passed on an ESP32-S3 over its built-in USB port, with ESP-IDF 5.5.7 and the UART
+as the main console: 10, with every `espet` command that works over a cable, a
+crash into safe mode and back, a factory reset, and `espet setup --port` with a
+network that does not exist, which reports the failure. WiFi has not been used on
+this chip, and nothing has been run on a C3.
+
 1. **Retry while setup is open.** Set the device up, switch the router off, and
    wait for the setup network (3 minutes). Switch the router on. The device must
    reconnect within about a minute and close the setup network.
@@ -29,7 +35,11 @@ with `espet config set`. 3 has not been run from an iPhone.
    device. The emulator runs with watchdogs disabled.
 9. `espet info --tasks` when idle. The target is under 1% of one core for
    `esp_pet`, `httpd` and `mqtt_task` together.
-10. Serial commands over the built-in USB port of an ESP32-S3 or C3.
+10. Serial commands over the built-in USB port of an ESP32-S3 or C3. Then restart
+    10 times with `reboot`, while a program sends `info` again as soon as each
+    reply arrives. The app must start every time, and `espet info` must show no
+    crashes afterwards. A board that came with other firmware may need BOOT held
+    while RESET is pressed before the first flash, and RESET once more after it.
 11. **Strongest access point.** With two access points of the same name, the device
     must join the nearer one. Then set it up again from a phone, which must stay on
     the setup network meanwhile. Not run yet.

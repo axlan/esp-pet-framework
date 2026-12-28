@@ -17,8 +17,9 @@ line tool and Python library.
 > firmware in an emulator. On an ESP32 board, setup, updates, crash recovery and
 > WiFi recovery have been run against a real access point. WiFi setup from an
 > Android phone, then MQTT setup from a PC over the network, has been tested too,
-> and so has `espet setup` over WiFi with a real NetworkManager. iPhones, built-in
-> USB ports, the button and other chips have not been tested. See [Testing](#testing).
+> and so has `espet setup` over WiFi with a real NetworkManager. Serial commands
+> have been tested over the built-in USB port of an ESP32-S3. iPhones, the button,
+> and WiFi on chips other than the ESP32 have not been tested. See [Testing](#testing).
 
 ## Quick start
 

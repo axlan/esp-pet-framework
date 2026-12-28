@@ -20,6 +20,7 @@ static const char *TAG = "pet_serial";
 
 #define MAX_LINE 1024
 #define POLL_MS 50  // the drivers buffer a whole line meanwhile
+#define REST_MS 20  // after each line: two ticks, so at least one whole one
 
 typedef struct {
     int (*read)(void *buf, size_t len);  // does not wait
@@ -58,10 +59,15 @@ static void take(port_t *p, char c)
 {
     if (c == '\r' || c == '\n') {
         p->line[p->len] = 0;
+        bool empty = !p->len && !p->too_long;
         if (p->too_long) printf("@pet {\"ok\":false,\"error\":\"line too long\"}\n");
         else run_line(p->line);
         p->len = 0;
         p->too_long = false;
+        // Sending a reply keeps the CPU until the console UART has taken it. A sender
+        // that asks again at once would leave no time for lower priorities, such as
+        // app_main() during startup and the idle task that feeds the watchdog.
+        if (!empty) vTaskDelay(pdMS_TO_TICKS(REST_MS));
     } else if (c == '\b' || c == 0x7F) {  // typed by hand
         if (p->len) p->len--;
     } else if (p->len < MAX_LINE - 1) {
