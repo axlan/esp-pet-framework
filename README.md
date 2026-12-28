@@ -7,16 +7,18 @@ what makes it different:
 - MQTT with Home Assistant discovery
 - Updates over the network that undo themselves if the new firmware is bad
 - Safe mode when the app keeps crashing
-- Typed settings and commands, available over HTTP, MQTT, serial and the command line
+- Typed settings and commands, available over HTTP, MQTT and serial, and from the
+  `espet` command line tool
 
 `components/esp_pet` is the ESP-IDF component. `host` is `espet`, a command
 line tool and Python library.
 
 > **Status:** the recovery logic, HTTP API, MQTT and updates are tested on real
 > firmware in an emulator. On an ESP32 board, setup, updates, crash recovery and
-> WiFi recovery have been run against a real access point. Real phones,
-> `espet setup` with a real NetworkManager, built-in USB ports, the button and
-> other chips have not been tested. See [Testing](#testing).
+> WiFi recovery have been run against a real access point. WiFi setup from an
+> Android phone, then MQTT setup from a PC over the network, has been tested too,
+> and so has `espet setup` over WiFi with a real NetworkManager. iPhones, built-in
+> USB ports, the button and other chips have not been tested. See [Testing](#testing).
 
 ## Quick start
 

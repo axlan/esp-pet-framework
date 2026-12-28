@@ -8,8 +8,11 @@ Passed on an ESP32, with a PC's WiFi card as the router and as the phone: 1, 4 f
 ESP-IDF 6.1.1: 4 for 20 seconds, and setup. With the WiFi code before that: stopping
 the broker from 6, a gateway that goes silent, and updates that crash, which roll
 back. `espet setup --port`, also with a wrong password and right after a factory
-reset, and 10 restarts under constant serial input. Without `--port`, `espet setup`
-has only been run against a stand-in for `nmcli`.
+reset, and 10 restarts under constant serial input. `espet setup` without
+`--port`, with a real NetworkManager, on a freshly erased device: it found the
+device, set up WiFi and MQTT, and the device appeared in Home Assistant by itself.
+3 from an Android phone, where the page opened by itself, then MQTT setup from a PC
+with `espet config set`. 3 has not been run from an iPhone.
 
 1. **Retry while setup is open.** Set the device up, switch the router off, and
    wait for the setup network (3 minutes). Switch the router on. The device must
