@@ -25,6 +25,12 @@ else()
     set(mqtt mqtt)
 endif()
 
+if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    include(app_last.cmake)
+    set(app_last ${CMAKE_CURRENT_BINARY_DIR}/app_last.lf)
+    pet_app_last(${app_last})
+endif()
+
 idf_component_register(
     SRCS "src/pet_core.c" ${optional} "src/pet_http.c" "src/pet_ota.c" "src/pet_mqtt.c"
          "src/pet_ha.c" "src/pet_cmd.c" "src/pet_config.c" "src/pet_health.c"
@@ -37,6 +43,7 @@ idf_component_register(
     PRIV_REQUIRES app_update esp_driver_gpio esp_driver_uart esp_driver_usb_serial_jtag esp_eth
                   esp_app_format esp_http_client esp_http_server esp_netif esp_partition esp_timer esp_wifi espcoredump lwip mbedtls ${mqtt} nvs_flash spi_flash
     EMBED_TXTFILES "web/index.html"
+    LDFRAGMENTS ${app_last}
 )
 
 if(CONFIG_PET_TRACE)

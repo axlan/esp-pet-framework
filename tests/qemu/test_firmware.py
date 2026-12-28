@@ -1,5 +1,7 @@
 import json
 import queue
+import random
+import re
 import threading
 import time
 
@@ -103,6 +105,71 @@ def test_good_ota_is_confirmed_and_can_be_undone(board):
     assert board.wait()["version"] == "2.0.0"
     board.dev.cmd("rollback")
     assert board.wait(lambda i: i["version"] == "1.0.0")["ota"]["confirmed"]
+
+
+def test_ota_sends_only_what_changed(board):
+    d = board.dev
+    first, second = board.image("2.0.0"), board.image("3.0.0")
+    # The other slot is empty, so the rest comes from the running one.
+    assert d.push(first) < 5 * 4096
+    board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
+    # Now the other slot has nearly all of it.
+    assert d.push(second) < 5 * 4096
+    i = board.wait(lambda i: i["version"] == "3.0.0" and i["ota"]["confirmed"], 150)
+    assert i["ota"]["slot"] == "ota_0"
+    sizes = {a: int.from_bytes(board.flash.read_bytes()[a : a + 1], "little") for a in (0x20000, 0x200000)}
+    assert set(sizes.values()) == {0xE9}
+    for image, at in ((first, 0x200000), (second, 0x20000)):
+        assert board.flash.read_bytes()[at : at + len(image.data)] == image.data
+    for count in (0, 5000, 2**20 + 1):  # the last one is one sector in 32 bits
+        with pytest.raises(Rejected, match="fit"):
+            d._request("GET", "ota/sectors", params={"count": count})
+
+
+def test_interrupted_ota_leaves_no_image_to_roll_back_to(board):
+    d = board.dev
+    d.ota(board.image("2.0.0"), timeout=150)
+    assert d.info()["ota"]["can_rollback"]
+    image = board.image("3.0.0", fill=True)
+    ballast = range(image.data.index(random.Random("3.0.0").randbytes(64)) // 4096 + 1, len(image.data) // 4096)[:30]
+
+    def arrived() -> int:
+        slot = board.flash.read_bytes()[0x20000:]
+        return sum(slot[i * 4096 : i * 4096 + 4096] == image.data[i * 4096 : i * 4096 + 4096] for i in ballast)
+
+    def cut(done, total):
+        if done > total // 2:
+            deadline = time.monotonic() + 60
+            while arrived() < 8 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            board.power_off()
+
+    with pytest.raises(Exception):
+        d.push(image, progress=cut)
+    board.power_on()
+    i = board.wait()
+    assert i["version"] == "2.0.0" and not i["ota"]["can_rollback"]
+    with pytest.raises(Rejected):
+        d.cmd("rollback")
+    # What arrived before is not sent again.
+    assert arrived() >= 8 and d.push(image) < 30 * 4096
+    board.wait(lambda i: i["version"] == "3.0.0" and i["ota"]["confirmed"], 150)
+
+
+def test_raw_image_is_accepted(board):
+    r = httpx.post(f"http://{board.dev.host}/api/pet/ota", content=board.image("2.0.0").data, headers={"X-Pet": "1"}, timeout=180)
+    assert r.json() == {"ok": True}
+    board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
+
+
+def test_app_is_linked_last():
+    """Else a change of the app would move the framework, and updates would be large."""
+    text = (BUILD / "pet-test.map").read_text()
+    text = text[text.index("Linker script and memory map") :]
+    at = {name: int(re.search(rf"^ +0x([0-9a-f]+) +{name}$", text, re.M)[1], 16) for name in ("app_main", "pet_start", "httpd_start")}
+    assert at["app_main"] > max(at["pet_start"], at["httpd_start"])
+    image = (BUILD / "pet-test.bin").read_bytes()
+    assert image.index(b"Crash when the app starts") > image.index(b"unknown command")
 
 
 def test_polling_does_not_break_rollback(board):

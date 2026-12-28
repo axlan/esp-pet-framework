@@ -76,6 +76,7 @@ bool pet_net_setup_url(int socket, char *url, size_t len);
 // http
 esp_err_t pet_http_start(void);
 void pet_http_tick(uint32_t now);        // checks that the server still answers
+void pet_http_busy(void);                // for the server's task, during long work
 extern const char pet_page_start[] asm("_binary_index_html_start");
 extern const char pet_page_end[] asm("_binary_index_html_end");
 
@@ -119,7 +120,13 @@ void pet_ha_refresh(void);
 
 // ota
 typedef struct pet_ota_writer pet_ota_writer_t;
-esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool force, char *err, size_t err_len);
+#define PET_OTA_SECTOR 4096
+#define PET_OTA_HASH 8
+// Hash of a sector of the running slot (0) or the other one (1). `buf` holds a sector.
+// Returns the length, 0 past the end of the slot.
+size_t pet_ota_sector_hash(int slot, size_t n, uint8_t *buf, uint8_t hash[PET_OTA_HASH]);
+// `size` is that of the image. `changed`: only its changed sectors follow.
+esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool changed, bool force, char *err, size_t err_len);
 esp_err_t pet_ota_write(pet_ota_writer_t *w, const void *data, size_t len, char *err, size_t err_len);
 // expected_sha: 64 hex digits of the hash appended to the image, or NULL.
 esp_err_t pet_ota_finish(pet_ota_writer_t *w, const char *expected_sha, char *err, size_t err_len);

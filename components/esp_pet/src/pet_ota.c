@@ -8,6 +8,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
+#include "esp_rom_md5.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -24,7 +25,12 @@ struct pet_ota_writer {
     size_t size, written, head_len;
     bool force, began;
     uint8_t head[HEAD_SIZE];
+    // Only for an update of changed sectors. See write_changed().
+    uint8_t *map, *sector, *first;
+    size_t count, map_len, next, fill;
 };
+
+#define SECTOR PET_OTA_SECTOR
 
 static atomic_flag s_busy_flag = ATOMIC_FLAG_INIT;
 static volatile bool s_busy;
@@ -82,12 +88,17 @@ static void set_percent(int p)
 
 static void release(pet_ota_writer_t *w)
 {
+    if (w) {
+        free(w->map);
+        free(w->sector);
+        free(w->first);
+    }
     free(w);
     s_busy = false;
     atomic_flag_clear(&s_busy_flag);
 }
 
-esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool force, char *err, size_t err_len)
+esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool changed, bool force, char *err, size_t err_len)
 {
     *out = NULL;
     if (pet_image_pending()) {
@@ -112,6 +123,16 @@ esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool force, char *er
                  w->part ? (unsigned)w->part->size : 0);
         release(w);
         return ESP_ERR_INVALID_ARG;
+    }
+    if (changed) {
+        w->count = (size + SECTOR - 1) / SECTOR;
+        w->map = malloc(w->count);
+        w->sector = malloc(SECTOR);
+        w->first = malloc(SECTOR);
+        if (!w->map || !w->sector || !w->first) {
+            release(w);
+            return ESP_ERR_NO_MEM;
+        }
     }
     *out = w;
     return ESP_OK;
@@ -140,6 +161,18 @@ static esp_err_t check_head(pet_ota_writer_t *w, char *err, size_t err_len)
     return ESP_OK;
 }
 
+static esp_err_t begin(pet_ota_writer_t *w, size_t erase, char *err, size_t err_len)
+{
+    esp_err_t res = esp_ota_begin(w->part, erase, &w->handle);
+    if (res != ESP_OK) {
+        snprintf(err, err_len, "begin: %s", esp_err_to_name(res));
+        return res;
+    }
+    w->began = true;
+    pet_post(PET_EVENT_OTA_STARTED, NULL, 0);
+    return ESP_OK;
+}
+
 static esp_err_t flash_write(pet_ota_writer_t *w, const void *data, size_t len, char *err, size_t err_len)
 {
     esp_err_t res = esp_ota_write(w->handle, data, len);
@@ -149,8 +182,91 @@ static esp_err_t flash_write(pet_ota_writer_t *w, const void *data, size_t len, 
     return res;
 }
 
+// ---------------------------------------------------------- changed sectors
+//
+// App and framework are linked so that a change of the app leaves most sectors of
+// the image as they were (see app_last.cmake). The sender asks for the hashes of
+// both slots, and sends one byte per sector of the new image, then the sectors
+// that are in neither slot.
+
+enum { KEEP, COPY, DATA };  // already in place, in the running slot, in the upload
+
+size_t pet_ota_sector_hash(int slot, size_t n, uint8_t *buf, uint8_t hash[PET_OTA_HASH])
+{
+    const esp_partition_t *p = slot ? esp_ota_get_next_update_partition(NULL) : esp_ota_get_running_partition();
+    if (!p || n >= p->size / SECTOR || esp_partition_read(p, n * SECTOR, buf, SECTOR) != ESP_OK) return 0;
+    md5_context_t c;
+    uint8_t md5[ESP_ROM_MD5_DIGEST_LEN];
+    esp_rom_md5_init(&c);
+    esp_rom_md5_update(&c, buf, SECTOR);
+    esp_rom_md5_final(md5, &c);
+    memcpy(hash, md5, PET_OTA_HASH);  // finds changes; the image has a better hash of its own
+    return PET_OTA_HASH;
+}
+
+static esp_err_t put_sector(pet_ota_writer_t *w, char *err, size_t err_len)
+{
+    size_t at = w->next * SECTOR;
+    uint8_t from = w->map[w->next];
+    esp_err_t res = ESP_OK;
+    if (from == COPY) res = esp_partition_read(esp_ota_get_running_partition(), at, w->sector, SECTOR);
+    if (from == KEEP && at == 0) res = esp_partition_read(w->part, 0, w->sector, SECTOR);
+    if (res == ESP_OK && at == 0) {
+        memcpy(w->head, w->sector, HEAD_SIZE);
+        res = check_head(w, err, err_len);
+        // This erases the first sector, which is written last. Until then the slot
+        // holds no image to roll back to, and does not look as if it did.
+        if (res == ESP_OK) res = begin(w, SECTOR, err, err_len);
+        if (res != ESP_OK) return res;
+        uint8_t *other = w->first;
+        w->first = w->sector;
+        w->sector = other;
+    } else if (res == ESP_OK && from != KEEP) {
+        res = esp_partition_erase_range(w->part, at, SECTOR);
+        if (res == ESP_OK) res = esp_ota_write_with_offset(w->handle, w->sector, SECTOR, at);
+    }
+    if (res != ESP_OK) {
+        snprintf(err, err_len, "flash write: %s", esp_err_to_name(res));
+        return res;
+    }
+    w->next++;
+    w->fill = 0;
+    w->written = at + SECTOR < w->size ? at + SECTOR : w->size;
+    set_percent((int)(w->written * 100 / w->size));
+    return ESP_OK;
+}
+
+static esp_err_t write_changed(pet_ota_writer_t *w, const uint8_t *p, size_t len, char *err, size_t err_len)
+{
+    for (; len && w->map_len < w->count; p++, len--) {
+        if (*p > DATA) {
+            snprintf(err, err_len, "bad list of sectors");
+            return ESP_ERR_INVALID_ARG;
+        }
+        w->map[w->map_len++] = *p;
+    }
+    if (w->map_len < w->count) return ESP_OK;
+    while (w->next < w->count) {
+        if (w->map[w->next] == DATA) {
+            size_t n = SECTOR - w->fill < len ? SECTOR - w->fill : len;
+            memcpy(w->sector + w->fill, p, n);
+            w->fill += n;
+            p += n;
+            len -= n;
+            if (w->fill < SECTOR) return ESP_OK;
+        }
+        esp_err_t res = put_sector(w, err, err_len);
+        pet_http_busy();  // copying a whole slot takes a while
+        if (res != ESP_OK) return res;
+    }
+    if (!len) return ESP_OK;
+    snprintf(err, err_len, "more data than announced");
+    return ESP_ERR_INVALID_ARG;
+}
+
 esp_err_t pet_ota_write(pet_ota_writer_t *w, const void *data, size_t len, char *err, size_t err_len)
 {
+    if (w->map) return write_changed(w, data, len, err, err_len);
     const uint8_t *p = data;
     if (!w->began) {
         size_t n = HEAD_SIZE - w->head_len;
@@ -163,13 +279,8 @@ esp_err_t pet_ota_write(pet_ota_writer_t *w, const void *data, size_t len, char 
         // Nothing is erased until the image looks right for this device.
         esp_err_t res = check_head(w, err, err_len);
         if (res != ESP_OK) return res;
-        res = esp_ota_begin(w->part, OTA_WITH_SEQUENTIAL_WRITES, &w->handle);
-        if (res != ESP_OK) {
-            snprintf(err, err_len, "begin: %s", esp_err_to_name(res));
-            return res;
-        }
-        w->began = true;
-        pet_post(PET_EVENT_OTA_STARTED, NULL, 0);
+        res = begin(w, OTA_WITH_SEQUENTIAL_WRITES, err, err_len);
+        if (res != ESP_OK) return res;
         res = flash_write(w, w->head, HEAD_SIZE, err, err_len);
         if (res != ESP_OK) return res;
     }
@@ -202,6 +313,14 @@ esp_err_t pet_ota_finish(pet_ota_writer_t *w, const char *expected_sha, char *er
         snprintf(err, err_len, "image is incomplete");
         pet_ota_abort(w);
         return ESP_ERR_INVALID_ARG;
+    }
+    if (w->map) {
+        esp_err_t res = esp_ota_write_with_offset(w->handle, w->first, SECTOR, 0);
+        if (res != ESP_OK) {
+            snprintf(err, err_len, "flash write: %s", esp_err_to_name(res));
+            pet_ota_abort(w);
+            return res;
+        }
     }
     xSemaphoreTake(s_verify, portMAX_DELAY);
     esp_err_t res = esp_ota_end(w->handle);  // checks the image against its own hash
@@ -272,7 +391,7 @@ static esp_err_t pull(const pull_t *p, char *err, size_t err_len)
         snprintf(err, err_len, "download: %s, HTTP %d", esp_err_to_name(res), status);
         res = ESP_FAIL;
     } else {
-        res = pet_ota_open(&w, (size_t)size, false, err, err_len);
+        res = pet_ota_open(&w, (size_t)size, false, false, err, err_len);
     }
     if (res == ESP_OK && !(buf = malloc(4096))) res = ESP_ERR_NO_MEM;
     size_t left = (size_t)size;

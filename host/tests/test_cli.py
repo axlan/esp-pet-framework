@@ -122,6 +122,20 @@ def test_ota_recognizes_a_restart_by_its_boot_id(monkeypatch, last, good):
     assert next(seen, None) is None
 
 
+def test_only_sectors_that_no_slot_has_are_sent():
+    old, older, new = (bytes([n]) * 4096 for n in (1, 2, 3))
+    image = older + old + new + older + b"end"
+
+    def hashes(slot: bytes) -> bytes:
+        return b"".join(hashlib.md5(slot[i : i + 4096]).digest()[:8] for i in range(0, len(slot), 4096))
+
+    running, other = old * 5, older * 5
+    sent = device.changed_sectors(image, hashes(running) + hashes(other))
+    assert sent == bytes([device.KEEP, device.COPY, device.DATA, device.KEEP, device.DATA]) + new + b"end".ljust(4096, b"\xff")
+    padded = image.ljust(5 * 4096, b"\xff")
+    assert device.changed_sectors(image, hashes(running) + hashes(padded)) == bytes(5)
+
+
 def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):
     zero = discover.Zeroconf
     monkeypatch.setattr(discover, "Zeroconf", lambda: zero(interfaces=["127.0.0.1"]))

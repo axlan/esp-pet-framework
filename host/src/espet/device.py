@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import socket
 import time
 from collections.abc import Callable, Iterator
@@ -10,6 +11,28 @@ import httpx
 
 from .errors import EspetError, NoAnswer, NotFound, Rejected, RolledBack
 from .image import Image
+
+
+SECTOR = 4096
+KEEP, COPY, DATA = range(3)  # where the device finds a sector: in place, in the running slot, in the upload
+
+
+def changed_sectors(data: bytes, hashes: bytes) -> bytes:
+    """An update for a device whose two slots have these hashes: one byte per sector, then those it lacks."""
+    size = len(hashes) // 2 // -(-len(data) // SECTOR)
+    where, missing = bytearray(), []
+    for i in range(0, len(data), SECTOR):
+        sector = data[i : i + SECTOR].ljust(SECTOR, b"\xff")
+        digest = hashlib.md5(sector, usedforsecurity=False).digest()[:size]
+        at = i // SECTOR * size
+        if hashes[len(hashes) // 2 + at :][:size] == digest:
+            where.append(KEEP)
+        elif hashes[at:][:size] == digest:
+            where.append(COPY)
+        else:
+            where.append(DATA)
+            missing.append(sector)
+    return bytes(where) + b"".join(missing)
 
 
 class Device:
@@ -87,15 +110,34 @@ class Device:
             time.sleep(interval)
         raise NotFound(f"{self.host} did not get ready in {timeout:.0f} s" + (f" ({last})" if last else ""))
 
-    def push(self, image: Image, force: bool = False, progress: Callable[[int, int], None] | None = None) -> None:
-        def body() -> Iterator[bytes]:
-            for i in range(0, len(image.data), 4096):
-                yield image.data[i : i + 4096]
-                if progress:
-                    progress(min(i + 4096, len(image.data)), len(image.data))
+    def push(
+        self,
+        image: Image,
+        force: bool = False,
+        progress: Callable[[int, int], None] | None = None,
+        status: Callable[[str], None] = lambda _: None,
+    ) -> int:
+        """Sends the sectors that the device has in neither slot, and returns their size in bytes."""
+        count = -(-len(image.data) // SECTOR)
+        hashes = self._request("GET", "ota/sectors", params={"count": count}, timeout=60).content
+        data = changed_sectors(image.data, hashes)
+        status(f"Sending {len(data) // 1024} of {len(image.data) // 1024} KB. The device has the rest.")
 
-        headers = {"Content-Length": str(len(image.data)), "X-Pet-Sha256": image.sha256, "X-Pet-Force": "1" if force else "0"}
-        self._request("POST", "ota", content=body(), headers=headers, timeout=60)
+        def body() -> Iterator[bytes]:
+            for i in range(0, len(data), 4096):
+                yield data[i : i + 4096]
+                if progress:
+                    progress(min(i + 4096, len(data)), len(data))
+
+        headers = {
+            "Content-Length": str(len(data)),
+            "X-Pet-Size": str(len(image.data)),
+            "X-Pet-Sha256": image.sha256,
+            "X-Pet-Force": "1" if force else "0",
+        }
+        # The device may have a whole slot to copy before it answers.
+        self._request("POST", "ota", content=body(), headers=headers, timeout=180)
+        return len(data)
 
     def ota(
         self,
@@ -110,7 +152,7 @@ class Device:
         # Checked here as well, for a clear message before a long upload.
         if image.chip != before["chip"]:
             raise EspetError(f"image is for {image.chip}, the device is {before['chip']}")
-        self.push(image, force, progress)
+        self.push(image, force, progress, status)
         status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
         seen_new = False
 

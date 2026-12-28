@@ -148,8 +148,12 @@ static void app_task(void *arg)
 
 static esp_err_t get_hello(httpd_req_t *req) { return httpd_resp_sendstr(req, "hello"); }
 
+// The tests make an update large by changing this.
+static const volatile char BALLAST[128 * 1024] = "ballast:";
+
 static void app_start(void)
 {
+    (void)BALLAST[0];
     static const httpd_uri_t route = {.uri = "/hello", .method = HTTP_GET, .handler = get_hello};
     ESP_ERROR_CHECK(httpd_register_uri_handler(pet_http_server(), &route));
     const char *version = esp_app_get_description()->version;

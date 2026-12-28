@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -35,9 +36,9 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def make_image(version: str, project: str = "pet-test", chip: int = 0) -> bytes:
+def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: bool = False) -> bytes:
     """The built app with another version. It gets its own ELF hash too, as a
-    separately compiled image would have."""
+    separately compiled image would have. `fill` changes 32 sectors more."""
     b = bytearray((BUILD / "pet-test.bin").read_bytes()[:-32])
     before = 0
     after = 0
@@ -53,6 +54,8 @@ def make_image(version: str, project: str = "pet-test", chip: int = 0) -> bytes:
     put(32 + 16, version.encode().ljust(32, b"\0"))
     put(32 + 48, project.encode().ljust(32, b"\0"))
     put(32 + 144, hashlib.sha256(version.encode()).digest())
+    if fill:
+        put(b.index(b"ballast:"), random.Random(version).randbytes(128 * 1024))
     b[12:14] = chip.to_bytes(2, "little")
     b[-1] ^= before ^ after  # XOR checksum over all segments
     return bytes(b) + hashlib.sha256(b).digest()
