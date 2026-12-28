@@ -201,7 +201,10 @@ def test_polling_does_not_break_rollback(board):
         while not stop.is_set():
             t = time.monotonic()
             try:
-                board.dev.__class__(board.dev.host).info()
+                # Closed each time. The device drops the connection that was idle longest
+                # for a new one, and that could be the one that asks for the rollback.
+                with board.dev.__class__(board.dev.host) as d:
+                    d.info()
                 slowest = max(slowest, time.monotonic() - t)
             except NotFound:
                 pass
