@@ -27,10 +27,15 @@ struct pet_ota_writer {
     uint8_t head[HEAD_SIZE];
     // Only for an update of changed sectors. See write_changed().
     uint8_t *map, *sector, *first;
-    size_t count, map_len, next, fill;
+    size_t count, map_len, next, fill, erased;
 };
 
 #define SECTOR PET_OTA_SECTOR
+#ifdef CONFIG_PET_OTA_CHANGED
+#define CHANGED 1
+#else
+#define CHANGED 0  // the compiler then drops all that is only for changed sectors
+#endif
 
 static atomic_flag s_busy_flag = ATOMIC_FLAG_INIT;
 static volatile bool s_busy;
@@ -101,6 +106,10 @@ static void release(pet_ota_writer_t *w)
 esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool changed, bool force, char *err, size_t err_len)
 {
     *out = NULL;
+    if (changed && !CHANGED) {
+        snprintf(err, err_len, "this firmware only takes whole images");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     if (pet_image_pending()) {
         snprintf(err, err_len, "the running firmware is not confirmed yet, try again in a minute");
         return ESP_ERR_INVALID_STATE;
@@ -126,7 +135,7 @@ esp_err_t pet_ota_open(pet_ota_writer_t **out, size_t size, bool changed, bool f
     }
     if (changed) {
         w->count = (size + SECTOR - 1) / SECTOR;
-        w->map = malloc(w->count);
+        w->map = malloc(2 * w->count);
         w->sector = malloc(SECTOR);
         w->first = malloc(SECTOR);
         if (!w->map || !w->sector || !w->first) {
@@ -186,10 +195,21 @@ static esp_err_t flash_write(pet_ota_writer_t *w, const void *data, size_t len, 
 //
 // App and framework are linked so that a change of the app leaves most sectors of
 // the image as they were (see app_last.cmake). The sender asks for the hashes of
-// both slots, and sends one byte per sector of the new image, then the sectors
+// both slots, and sends two bytes per sector of the new image, then the sectors
 // that are in neither slot.
 
-enum { KEEP, COPY, DATA };  // already in place, in the running slot, in the upload
+// Where a sector is: already in place, or in the upload. Any other number is the
+// sector of the running slot to copy. That may be another one, as a larger app
+// moves what is behind it.
+enum { KEEP = 0xfffe, DATA = 0xffff };
+
+static unsigned source(const pet_ota_writer_t *w, size_t n) { return w->map[2 * n] | w->map[2 * n + 1] << 8; }
+
+size_t pet_ota_sectors(void)
+{
+    const esp_partition_t *p = esp_ota_get_next_update_partition(NULL);
+    return p ? p->size / SECTOR : 0;
+}
 
 size_t pet_ota_sector_hash(int slot, size_t n, uint8_t *buf, uint8_t hash[PET_OTA_HASH])
 {
@@ -207,9 +227,16 @@ size_t pet_ota_sector_hash(int slot, size_t n, uint8_t *buf, uint8_t hash[PET_OT
 static esp_err_t put_sector(pet_ota_writer_t *w, char *err, size_t err_len)
 {
     size_t at = w->next * SECTOR;
-    uint8_t from = w->map[w->next];
+    unsigned from = source(w, w->next);
+    const esp_partition_t *running = esp_ota_get_running_partition();
     esp_err_t res = ESP_OK;
-    if (from == COPY) res = esp_partition_read(esp_ota_get_running_partition(), at, w->sector, SECTOR);
+    if (from < KEEP) {
+        if (from >= running->size / SECTOR) {
+            snprintf(err, err_len, "bad list of sectors");
+            return ESP_ERR_INVALID_ARG;
+        }
+        res = esp_partition_read(running, from * SECTOR, w->sector, SECTOR);
+    }
     if (from == KEEP && at == 0) res = esp_partition_read(w->part, 0, w->sector, SECTOR);
     if (res == ESP_OK && at == 0) {
         memcpy(w->head, w->sector, HEAD_SIZE);
@@ -222,7 +249,13 @@ static esp_err_t put_sector(pet_ota_writer_t *w, char *err, size_t err_len)
         w->first = w->sector;
         w->sector = other;
     } else if (res == ESP_OK && from != KEEP) {
-        res = esp_partition_erase_range(w->part, at, SECTOR);
+        if (w->next >= w->erased) {
+            // All that follows up to the end of the 64 KB block, in one go. The flash
+            // erases a whole block several times faster than its 16 sectors.
+            w->erased = w->next + 1;
+            while (w->erased < w->count && w->erased % 16 && source(w, w->erased) != KEEP) w->erased++;
+            res = esp_partition_erase_range(w->part, at, (w->erased - w->next) * SECTOR);
+        }
         if (res == ESP_OK) res = esp_ota_write_with_offset(w->handle, w->sector, SECTOR, at);
     }
     if (res != ESP_OK) {
@@ -238,16 +271,14 @@ static esp_err_t put_sector(pet_ota_writer_t *w, char *err, size_t err_len)
 
 static esp_err_t write_changed(pet_ota_writer_t *w, const uint8_t *p, size_t len, char *err, size_t err_len)
 {
-    for (; len && w->map_len < w->count; p++, len--) {
-        if (*p > DATA) {
-            snprintf(err, err_len, "bad list of sectors");
-            return ESP_ERR_INVALID_ARG;
-        }
-        w->map[w->map_len++] = *p;
-    }
-    if (w->map_len < w->count) return ESP_OK;
+    size_t n = 2 * w->count - w->map_len < len ? 2 * w->count - w->map_len : len;
+    memcpy(w->map + w->map_len, p, n);
+    w->map_len += n;
+    p += n;
+    len -= n;
+    if (w->map_len < 2 * w->count) return ESP_OK;
     while (w->next < w->count) {
-        if (w->map[w->next] == DATA) {
+        if (source(w, w->next) == DATA) {
             size_t n = SECTOR - w->fill < len ? SECTOR - w->fill : len;
             memcpy(w->sector + w->fill, p, n);
             w->fill += n;
@@ -266,7 +297,7 @@ static esp_err_t write_changed(pet_ota_writer_t *w, const uint8_t *p, size_t len
 
 esp_err_t pet_ota_write(pet_ota_writer_t *w, const void *data, size_t len, char *err, size_t err_len)
 {
-    if (w->map) return write_changed(w, data, len, err, err_len);
+    if (CHANGED && w->map) return write_changed(w, data, len, err, err_len);
     const uint8_t *p = data;
     if (!w->began) {
         size_t n = HEAD_SIZE - w->head_len;
@@ -314,7 +345,7 @@ esp_err_t pet_ota_finish(pet_ota_writer_t *w, const char *expected_sha, char *er
         pet_ota_abort(w);
         return ESP_ERR_INVALID_ARG;
     }
-    if (w->map) {
+    if (CHANGED && w->map) {
         esp_err_t res = esp_ota_write_with_offset(w->handle, w->first, SECTOR, 0);
         if (res != ESP_OK) {
             snprintf(err, err_len, "flash write: %s", esp_err_to_name(res));

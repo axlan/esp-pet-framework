@@ -36,9 +36,10 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
-def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: bool = False) -> bytes:
+def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: bool = False, moved: bool = False) -> bytes:
     """The built app with another version. It gets its own ELF hash too, as a
-    separately compiled image would have. `fill` changes 32 sectors more."""
+    separately compiled image would have. `fill` changes 32 sectors more. `moved`
+    has 8 sectors of the framework once more, further back."""
     b = bytearray((BUILD / "pet-test.bin").read_bytes()[:-32])
     before = 0
     after = 0
@@ -56,6 +57,8 @@ def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: boo
     put(32 + 144, hashlib.sha256(version.encode()).digest())
     if fill:
         put(b.index(b"ballast:"), random.Random(version).randbytes(128 * 1024))
+    if moved:
+        put((b.index(b"ballast:") // 4096 + 1) * 4096, bytes(b[4096 : 9 * 4096]))
     b[12:14] = chip.to_bytes(2, "little")
     b[-1] ^= before ^ after  # XOR checksum over all segments
     return bytes(b) + hashlib.sha256(b).digest()

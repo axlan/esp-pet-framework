@@ -205,7 +205,9 @@ this only on a network you trust. From another PC, forwarding the port is safer:
   linked behind the framework, so a change of the app is usually small. The app is
   `main` and all in the project's `components` folder. The first update of the app
   after one of the framework sends little too, but rewrites most of the slot.
-  `release` always sends the whole image.
+  `release` always sends the whole image. So released firmware can do without:
+  `CONFIG_PET_OTA_CHANGED=n` saves the flash that this layout takes, up to 70 KB,
+  and `ota` then sends whole images as well.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
 - `setup` without `--port` takes this PC off its own WiFi for a moment, and puts
@@ -269,8 +271,8 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
 | `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |
-| `GET ota/sectors?count=N` | 8 bytes of the MD5 of each of the first N 4 KB sectors, of the running slot and then of the other one |
-| `POST ota` with `X-Pet-Size: <image size>` | Only what changed: one byte per sector (0: already in place, 1: copy from the running slot, 2: sent), then the sent sectors, the last one filled up with `0xff` |
+| `GET ota/hashes?count=N` | 8 bytes of the MD5 of each of the first N 4 KB sectors, of the running slot and then of the other one. Only with `CONFIG_PET_OTA_CHANGED` |
+| `POST ota` with `X-Pet-Size: <image size>` | Only what changed: two bytes per sector, low byte first (`0xfffe`: already in place, `0xffff`: sent, else the sector of the running slot to copy), then the sent sectors, the last one filled up with `0xff` |
 
 MQTT:
 

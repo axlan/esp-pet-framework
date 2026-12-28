@@ -10,7 +10,7 @@ from fake import FakeDevice
 
 from espet import builds, cli, crash, device, discover, ops, release, settings, setup, softap
 from espet.discover import Found
-from espet.errors import EspetError, NotFound, RolledBack
+from espet.errors import EspetError, NotFound, Rejected, RolledBack
 from espet.image import Image
 
 
@@ -130,10 +130,32 @@ def test_only_sectors_that_no_slot_has_are_sent():
         return b"".join(hashlib.md5(slot[i : i + 4096]).digest()[:8] for i in range(0, len(slot), 4096))
 
     running, other = old * 5, older * 5
+    def where(*sectors: int) -> bytes:
+        return b"".join(n.to_bytes(2, "little") for n in sectors)
+
+    running, other = old * 5, older * 5
     sent = device.changed_sectors(image, hashes(running) + hashes(other))
-    assert sent == bytes([device.KEEP, device.COPY, device.DATA, device.KEEP, device.DATA]) + new + b"end".ljust(4096, b"\xff")
+    assert sent == where(device.KEEP, 4, device.DATA, device.KEEP, device.DATA) + new + b"end".ljust(4096, b"\xff")
     padded = image.ljust(5 * 4096, b"\xff")
-    assert device.changed_sectors(image, hashes(running) + hashes(padded)) == bytes(5)
+    assert device.changed_sectors(image, hashes(running) + hashes(padded)) == where(*[device.KEEP] * 5)
+    # What moved is copied from where the running slot has it.
+    running = bytes(4096) + new + old * 3
+    assert device.changed_sectors(image, hashes(running) + hashes(other))[:6] == where(device.KEEP, 4, 1)
+
+
+def test_ota_sends_a_whole_image_to_firmware_that_takes_nothing_else(monkeypatch):
+    sent = []
+
+    def request(method, path, **kw):
+        if method == "GET":
+            raise Rejected("not found", 404)
+        sent.append((b"".join(kw["content"]), kw["headers"]))
+
+    d = device.Device("x")
+    monkeypatch.setattr(d, "_request", request)
+    image = type("I", (), {"data": b"image" * 2000, "sha256": "ab"})
+    assert d.push(image) == 10000
+    assert sent[0][0] == image.data and "X-Pet-Size" not in sent[0][1] and sent[0][1]["Content-Length"] == "10000"
 
 
 def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):

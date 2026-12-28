@@ -173,8 +173,9 @@ static esp_err_t post_cmd(httpd_req_t *req)
     return send_json(req, "200 OK", reply);
 }
 
+#if CONFIG_PET_OTA_CHANGED
 // Hashes of the first ?count= sectors of the running slot, then of the other one.
-static esp_err_t get_ota_sectors(httpd_req_t *req)
+static esp_err_t get_ota_hashes(httpd_req_t *req)
 {
     char query[24], count[8];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
@@ -182,12 +183,9 @@ static esp_err_t get_ota_sectors(httpd_req_t *req)
         return send_error(req, "400 Bad Request", "count is missing");
     }
     size_t want = strtoul(count, NULL, 10);
+    if (!want || want > pet_ota_sectors()) return send_error(req, "400 Bad Request", "the image does not fit in a slot");
     uint8_t *buf = malloc(PET_OTA_SECTOR), out[64 * PET_OTA_HASH];
     if (!buf) return httpd_resp_send_500(req);
-    if (!want || !pet_ota_sector_hash(0, want - 1, buf, out) || !pet_ota_sector_hash(1, want - 1, buf, out)) {
-        free(buf);
-        return send_error(req, "400 Bad Request", "the image does not fit in a slot");
-    }
     httpd_resp_set_type(req, "application/octet-stream");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = ESP_OK;
@@ -207,6 +205,7 @@ static esp_err_t get_ota_sectors(httpd_req_t *req)
     free(buf);
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
 }
+#endif
 
 // The whole image, or with X-Pet-Size only its changed sectors. See pet_ota.c.
 static esp_err_t post_ota(httpd_req_t *req)
@@ -386,7 +385,9 @@ esp_err_t pet_http_start(void)
 #endif
         API("cmd/*", HTTP_POST, post_cmd),
         API("ota", HTTP_POST, post_ota),
-        API("ota/sectors", HTTP_GET, get_ota_sectors),
+#if CONFIG_PET_OTA_CHANGED
+        API("ota/hashes", HTTP_GET, get_ota_hashes),
+#endif
     };
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = CONFIG_PET_HTTP_STACK;

@@ -25,7 +25,7 @@ else()
     set(mqtt mqtt)
 endif()
 
-if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+if(CONFIG_PET_OTA_CHANGED)
     include(app_last.cmake)
     set(app_last ${CMAKE_CURRENT_BINARY_DIR}/app_last.lf)
     pet_app_last(${app_last})
