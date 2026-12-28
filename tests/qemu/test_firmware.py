@@ -5,9 +5,9 @@ import time
 
 import httpx
 import pytest
-from conftest import HOST, free_port
+from conftest import BUILD, HOST, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack, SerialDevice
+from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash
 from espet.errors import NoAnswer
 from espet.release import Server, announce
 
@@ -210,6 +210,39 @@ def test_crashing_in_safe_mode_returns_to_the_old_image(board):
         board.wait_boot(boots + n)
     i = board.wait()
     assert i["version"] == "1.0.0" and i["ota"]["confirmed"] and not i["safe_mode"]
+
+
+def test_crash_is_reported_until_cleared(board, mosquitto):
+    d = board.dev
+    i = d.info()
+    elf = BUILD / "pet-test.elf"
+    assert builds.matches(elf, i["build_id"]) and len(i["build_id"]) == 16
+    with pytest.raises(Rejected, match="no crash saved"):
+        d.cmd("crash-info")
+    d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
+    board.wait(lambda i: i["mqtt"]["connected"])
+    d.cmd("crash")
+    board.wait_boot(2)
+    board.wait(lambda i: i["mqtt"]["connected"])
+    c = d.cmd("crash-info")
+    assert i["build_id"].startswith(c["build_id"]) and c["task"] == "crash" and "abort()" in c["reason"]
+    assert "crash_task at " in "\n".join(crash.locate(elf, c["backtrace"]))
+    dump = board.folder / "core.bin"
+    dump.write_bytes(d.coredump())
+    text = crash.report(elf, dump, i["chip"])
+    assert "crash_task" in text and "esp_pet" in text
+
+    def retained() -> dict | None:
+        with mosquitto.connect() as b:
+            b.subscribe(f"pet/{i['id']}/crash")
+            try:
+                return json.loads(b.messages.get(timeout=2)[1])
+            except queue.Empty:
+                return None
+
+    assert retained() == c
+    d.cmd("clear-coredump")
+    assert not d.info()["coredump"] and retained() is None
 
 
 def test_missed_health_deadline_restarts(board):

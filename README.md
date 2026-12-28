@@ -6,7 +6,7 @@ what makes it different:
 - WiFi setup from a PC or a phone, and recovery without a visit to the device
 - MQTT with Home Assistant discovery
 - Updates over the network that undo themselves if the new firmware is bad
-- Safe mode when the app keeps crashing
+- Safe mode when the app keeps crashing, and reports of where it crashed
 - Typed settings and commands, available over HTTP, MQTT and serial, and from the
   `espet` command line tool
 
@@ -132,13 +132,18 @@ to open setup, 10 s to erase everything.
 | `ota fw.bin -d <device>`, or `--all` | Update one device, or all of the project |
 | `release fw.bin --serve` | Offer an update through Home Assistant |
 | `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
+| `crash [--full]`, `crash --clear` | Where the last crash was, or every task at that moment |
 | `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
 
 - A device can be named by any unique part of its ID, by address, or by serial
-  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump` and
-  `config schema` works over a cable.
+  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`,
+  `crash --full` and `config schema` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
+- `crash` needs the ELF file of the firmware that crashed. `ota` and `release` keep a
+  copy in `~/.local/share/espet/builds` (or `$ESPET_BUILDS`), the last 30 per project.
+  For firmware flashed over USB, use `--elf build/my-lamp.elf`. It runs the tools of
+  an activated ESP-IDF, or else those in the Docker image.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
@@ -165,6 +170,7 @@ MQTT:
 |---|---|
 | `pet/<id>/status` | `online` or `offline`, retained |
 | `pet/<id>/info`, `state`, `update` | Retained JSON |
+| `pet/<id>/crash` | Task, reason and backtrace of the last crash. Retained until `clear-coredump` |
 | `pet/<id>/cmd/<name>` → `pet/<id>/resp` | JSON arguments. An optional `_id` is returned in the reply |
 | `pet/<project>/release` | `{"version", "url", "sha256"}`, retained |
 

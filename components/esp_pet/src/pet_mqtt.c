@@ -231,6 +231,7 @@ static void on_connected(esp_mqtt_client_handle_t client)
     pet_mqtt_publish_json("info", info, true);
     cJSON_Delete(info);
     publish_state();
+    pet_crash_publish();
     pet_ha_on_connected();
     pet_post(PET_EVENT_MQTT_CONNECTED, NULL, 0);
     pet_wake();

@@ -14,6 +14,7 @@ class FakeDevice:
         self.requests = []
         self.delay_cmd = 0
         self.mqtt_works = True
+        self.crash = None
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -70,6 +71,13 @@ class FakeDevice:
                 return 200, {"ok": True, "result": {"value": int(body["value"])}}  # converts text, as a device does
             except ValueError:
                 return 400, {"ok": False, "error": "value: expected int"}
+        if path == "cmd/crash-info":
+            if self.crash:
+                return 200, {"ok": True, "result": self.crash}
+            return 404, {"ok": False, "error": "no crash saved"}
+        if path == "cmd/clear-coredump":
+            self.crash = None
+            return 200, {"ok": True, "result": {}}
         return 404, {"ok": False, "error": "unknown command"}
 
     def advertise(self) -> Zeroconf:

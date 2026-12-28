@@ -16,7 +16,6 @@ uint32_t pet_uptime_s(void);
 void pet_wake(void);                     // run the supervisor now
 void pet_post(pet_event_t id, const void *data, size_t len);
 void pet_info_json(cJSON *out);
-esp_err_t pet_clear_coredump(void);
 void pet_restart_safe(uint32_t delay_ms);
 void pet_restart_app(uint32_t delay_ms);  // leaves safe mode
 esp_err_t pet_clear_app(void);
@@ -24,6 +23,13 @@ esp_err_t pet_factory_reset(void);
 bool pet_erased(void);                    // by either, and about to restart
 bool pet_image_pending(void);
 void pet_note_offline_ota(void);         // image arrived without WiFi
+
+// crash
+void pet_crash_init(void);
+bool pet_crash_saved(void);
+esp_err_t pet_crash_json(cJSON *out);    // ESP_ERR_NOT_FOUND if there is none
+void pet_crash_publish(void);            // or removes it from the broker
+esp_err_t pet_crash_clear(void);
 
 // net
 esp_err_t pet_net_start(void);

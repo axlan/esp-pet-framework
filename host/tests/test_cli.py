@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import stat
@@ -7,9 +8,10 @@ from contextlib import contextmanager
 import pytest
 from fake import FakeDevice
 
-from espet import cli, device, discover, release, settings, setup, softap
+from espet import builds, cli, crash, device, discover, release, settings, setup, softap
 from espet.discover import Found
 from espet.errors import EspetError, NotFound, RolledBack
+from espet.image import Image
 
 
 @pytest.fixture(autouse=True)
@@ -232,3 +234,40 @@ def test_setup_without_devices_explains_the_phone_route(monkeypatch, capsys):
     monkeypatch.setattr(softap, "available", lambda: False)
     code, _, err = run(monkeypatch, capsys, "setup", "--ssid", "x")
     assert code == 3 and "phone" in err
+
+
+def test_builds_are_archived_only_with_their_own_elf(monkeypatch, tmp_path):
+    monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    monkeypatch.setattr(builds, "KEEP", 2)
+    ids = []
+    for n in range(3):
+        elf = tmp_path / "fw.elf"
+        elf.write_bytes(b"elf %d" % n)
+        sha = hashlib.sha256(elf.read_bytes()).hexdigest()
+        image = Image(b"", "proj", "1", "esp32", sha, "")
+        kept = builds.archive(tmp_path / "fw.bin", image)
+        assert kept and kept.read_bytes() == b"elf %d" % n and builds.matches(kept, sha[:16])
+        os.utime(kept, (n, n))
+        ids.append(sha[:16])
+    assert builds.find(ids[0]) is None  # the oldest made room
+    assert builds.find(ids[2]) == kept == builds.find(ids[2][:9])
+    assert builds.find("*") is None and builds.find("../../../x") is None
+    assert builds.archive(tmp_path / "fw.bin", Image(b"", "proj", "1", "esp32", "0" * 64, "")) is None
+    assert builds.archive(tmp_path / "other.bin", image) is None
+
+
+def test_crash(monkeypatch, capsys, dev, tmp_path):
+    monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    assert "No crash" in run(monkeypatch, capsys, "crash", dev.host)[1]
+    elf = tmp_path / "fw.elf"
+    elf.write_bytes(b"elf")
+    build = hashlib.sha256(b"elf").hexdigest()[:16]
+    dev.crash = {"build_id": build, "task": "app", "pc": "0x400d0000", "cause": 28, "address": "0x00000000", "backtrace": ["0x400d0000"]}
+    code, out, err = run(monkeypatch, capsys, "crash", dev.host)
+    assert code == 0 and "0x400d0000" in out and "exception 28" in out and "--elf" in err
+    monkeypatch.setattr(crash, "locate", lambda elf, addresses: [f"{a}: f at x.c:1" for a in addresses])
+    assert "f at x.c:1" in run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))[1]
+    elf.write_bytes(b"another")
+    code, _, err = run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))
+    assert code == 1 and "not the firmware that crashed" in err
+    assert run(monkeypatch, capsys, "crash", dev.host, "--clear")[0] == 0 and dev.crash is None

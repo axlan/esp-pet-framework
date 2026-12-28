@@ -4,7 +4,6 @@
 #include "driver/gpio.h"
 #include "esp_app_desc.h"
 #include "esp_check.h"
-#include "esp_core_dump.h"
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_netif.h"
@@ -52,7 +51,6 @@ static struct {
     bool offline_ota;
     bool healthy_done;
     bool http_ok;
-    bool coredump;
     esp_reset_reason_t reset;
     verify_policy_t verify;
     TaskHandle_t task;
@@ -65,12 +63,6 @@ static struct {
 // says otherwise, which would defeat rollback. Harmless without Arduino.
 bool verifyRollbackLater(void);
 bool verifyRollbackLater(void) { return true; }
-
-esp_err_t pet_clear_coredump(void)
-{
-    s.coredump = false;
-    return esp_core_dump_image_erase();
-}
 
 const pet_config_t *pet_cfg(void) { return &s.cfg; }
 const char *pet_id(void) { return s.id; }
@@ -350,8 +342,7 @@ esp_err_t pet_start(const pet_config_t *config)
     s.cfg = *config;
     s.cfg.project = built_as;
     s.boot_id = esp_random();
-    size_t dump_addr, dump_size;  // IDF has already verified the dump during startup
-    s.coredump = esp_core_dump_image_get(&dump_addr, &dump_size) == ESP_OK;
+    pet_crash_init();
     pet_ota_init();
     decide_boot_mode();
 
@@ -413,6 +404,11 @@ void pet_info_json(cJSON *out)
     cJSON_AddStringToObject(out, "name", name[0] ? name : s.id);
     cJSON_AddStringToObject(out, "project", s.cfg.project);
     cJSON_AddStringToObject(out, "version", pet_version());
+    // The start of the ELF file's hash, by which the host finds that file.
+    const uint8_t *sha = esp_app_get_description()->app_elf_sha256;
+    char build_id[17];
+    for (int i = 0; i < 8; i++) snprintf(build_id + 2 * i, 3, "%02x", sha[i]);
+    cJSON_AddStringToObject(out, "build_id", build_id);
     cJSON_AddStringToObject(out, "chip", CONFIG_IDF_TARGET);
     cJSON_AddStringToObject(out, "state", pet_net_state());
     cJSON_AddBoolToObject(out, "safe_mode", s.safe_mode);
@@ -423,7 +419,7 @@ void pet_info_json(cJSON *out)
     cJSON_AddNumberToObject(out, "uptime_s", pet_uptime_s());
     cJSON_AddStringToObject(out, "reset_reason", reset_name(s.reset));
     cJSON_AddNumberToObject(out, "crashes", s_boot.crashes);
-    cJSON_AddBoolToObject(out, "coredump", s.coredump);
+    cJSON_AddBoolToObject(out, "coredump", pet_crash_saved());
     cJSON_AddNumberToObject(out, "heap_free", esp_get_free_heap_size());
     cJSON_AddNumberToObject(out, "heap_min", esp_get_minimum_free_heap_size());
     pet_net_info(cJSON_AddObjectToObject(out, "wifi"));

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import signal
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -12,11 +13,11 @@ from typing import Annotated, Any, Optional
 
 import typer
 
-from . import discover, release as rel, settings, setup as prov, softap
+from . import builds, crash as crashes, discover, release as rel, settings, setup as prov, softap
 from .broker import Broker
 from .cable import SerialDevice, is_port
 from .device import Device
-from .errors import EspetError, NoAnswer, NotFound
+from .errors import EspetError, NoAnswer, NotFound, Rejected
 from .image import Image
 
 app = typer.Typer(no_args_is_help=True, help="Set up, configure and update esp_pet devices.", pretty_exceptions_enable=False)
@@ -290,6 +291,14 @@ def cmd(
     emit(result, json.dumps(result, indent=2) if result else "OK")
 
 
+def load_image(path: Path) -> Image:
+    """An image that is about to be installed. Keeps its ELF file for `espet crash`."""
+    image = Image.load(path)
+    if not builds.archive(path, image):
+        note(f"note: no matching {path.with_suffix('.elf').name} next to the image, so `espet crash` will need --elf")
+    return image
+
+
 @app.command()
 def ota(
     image: Annotated[Path, typer.Argument(help="Application .bin file", exists=True, dir_okay=False)],
@@ -298,9 +307,9 @@ def ota(
     force: Annotated[bool, typer.Option("--force", help="Allow an image from another project")] = False,
 ) -> None:
     """Install firmware, and wait until the device confirms or rejects it."""
-    img = Image.load(image)
     if bool(device) == all_:
         raise EspetError("use either --device or --all")
+    img = load_image(image)
     if device:
         dev = connect(device)
         shown = -1
@@ -347,7 +356,7 @@ def release(
     withdraw: Annotated[bool, typer.Option("--withdraw", help="Remove the project's announcement")] = False,
 ) -> None:
     """Announce firmware over MQTT, for Home Assistant or `espet cmd ... update`."""
-    img = Image.load(image)
+    img = Image.load(image) if withdraw else load_image(image)
     cfg = settings.load()
     with Broker(cfg.mqtt) as b:
         if withdraw:
@@ -373,6 +382,58 @@ def release(
                 pass
             finally:
                 rel.withdraw(b, img.project)
+
+
+@app.command()
+def crash(
+    device: DeviceArg,
+    full: Annotated[bool, typer.Option("--full", help="Download the core dump, and show every task")] = False,
+    elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware that crashed", exists=True, dir_okay=False)] = None,
+    clear: Annotated[bool, typer.Option("--clear", help="Forget the crash")] = False,
+) -> None:
+    """Show where the last crash was.
+
+    The ELF file is found by itself for firmware installed with `espet ota` or
+    `espet release` from this PC.
+    """
+    if clear:
+        if full or elf:
+            raise EspetError("--clear cannot be combined with other options")
+        simple(device, "clear-coredump", "Forgotten.")
+        return
+    if full and is_port(device):
+        raise EspetError("--full needs the network")
+    try:
+        c = run_command(device, "crash-info", {})
+    except Rejected as e:
+        if "no crash saved" not in str(e):
+            raise
+        emit(None, "No crash saved.")
+        return
+    build = c["build_id"]
+    if elf and not builds.matches(elf, build):
+        raise EspetError(f"{elf} is not the firmware that crashed, which is build {build}")
+    elf = elf or builds.find(build)
+    if full:
+        if not elf:
+            raise EspetError(f"no ELF file of build {build} is archived here. Use --elf")
+        dev = connect(device)
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "core.bin"
+            dump.write_bytes(dev.coredump())
+            text = crashes.report(elf, dump, dev.info()["chip"])
+        emit({**c, "report": text}, text)
+        return
+    lines = c["backtrace"]
+    if elf:
+        try:
+            lines = crashes.locate(elf, c["backtrace"])
+        except EspetError as e:
+            note(f"warning: {e}")
+    else:
+        note(f"note: no ELF file of build {build} is archived here, so these are only addresses. Use --elf")
+    rows = [["build", build], ["task", c["task"]], ["reason", c.get("reason") or f"exception {c['cause']}, address {c['address']}"]]
+    emit({**c, "lines": lines}, "\n".join([table(rows), "", *lines]))
 
 
 @app.command()

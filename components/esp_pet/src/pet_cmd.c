@@ -4,7 +4,6 @@
 #include <string.h>
 #include <strings.h>
 
-#include "esp_core_dump.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "freertos/FreeRTOS.h"
@@ -284,7 +283,14 @@ HANDLER(cmd_update)
     return res;
 }
 
-HANDLER(cmd_clear_coredump) { return pet_clear_coredump(); }
+HANDLER(cmd_crash_info)
+{
+    esp_err_t err = pet_crash_json(result);
+    if (err == ESP_ERR_NOT_FOUND) cJSON_AddStringToObject(result, "error", "no crash saved");
+    return err;
+}
+
+HANDLER(cmd_clear_coredump) { return pet_crash_clear(); }
 
 HANDLER(cmd_tasks)
 {
@@ -348,6 +354,7 @@ static const pet_command_t BUILTIN[] = {
     CMDA("wifi-forget", "Remove saved networks", cmd_wifi_forget, FORGET_ARGS),
     CMDA("update", "Download and install firmware", cmd_update, UPDATE_ARGS),
     CMD("tasks", "Task list with stack and CPU use", cmd_tasks),
+    CMD("crash-info", "Show where the last crash was", cmd_crash_info),
     CMD("clear-coredump", "Erase the saved core dump", cmd_clear_coredump),
 };
 _Static_assert(sizeof(BUILTIN) / sizeof(BUILTIN[0]) <= N_BUILTIN_MAX, "raise N_BUILTIN_MAX");

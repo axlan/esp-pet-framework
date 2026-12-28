@@ -20,6 +20,7 @@ endif()
 idf_component_register(
     SRCS "src/pet_core.c" ${optional} "src/pet_http.c" "src/pet_ota.c" "src/pet_mqtt.c"
          "src/pet_ha.c" "src/pet_cmd.c" "src/pet_config.c" "src/pet_health.c"
+         "src/pet_crash.c"
          "src/policy/net_policy.c" "src/policy/boot_policy.c" "src/policy/json_depth.c"
          "src/policy/conn_policy.c" "src/policy/dns_answer.c"
     INCLUDE_DIRS "include"
