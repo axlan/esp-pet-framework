@@ -52,13 +52,20 @@ static void capture(const char *format, va_list args)
     bool whole = true;
     if (!level) level = ESP_LOG_INFO;  // esp_log_write() with text of its own
 #endif
-    if (level > s_level) return;
+    bool keep = level <= s_level, trace = false;
+#if CONFIG_PET_TRACE
+    trace = level <= pet_trace_text_level();
+#endif
+    if (!keep && !trace) return;
     char line[CONFIG_PET_LOG_ESP_LINE + 1];
     int n = vsnprintf(line, sizeof(line), format, args);
     if (n <= 0) return;
     size_t len = log_strip_color(line);
-    if (n >= (int)sizeof(line) && whole) line[len - 1] = '\n';
-    put(line, len);
+    if (n >= (int)sizeof(line) && whole && len) line[len - 1] = '\n';
+    if (keep) put(line, len);
+#if CONFIG_PET_TRACE
+    if (trace) pet_trace_text(line, len);
+#endif
 }
 
 static int hook(const char *format, va_list args)
@@ -71,7 +78,10 @@ static int hook(const char *format, va_list args)
     return n;
 }
 
-void pet_log_init(void) { s_console = esp_log_set_vprintf(hook); }
+void pet_log_init(void)
+{
+    if (!s_console) s_console = esp_log_set_vprintf(hook);  // pet_start() may be tried again
+}
 
 void pet_log_configure(void) { s_level = (int)pet_get_int("log_esp"); }
 

@@ -7,7 +7,8 @@ import httpx
 import pytest
 from conftest import BUILD, HOST, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, log
+from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, log, trace
+from espet.elf import Elf
 from espet.errors import NoAnswer
 from espet.release import Server, announce
 
@@ -255,6 +256,67 @@ def test_crash_is_reported_until_cleared(board, mosquitto):
     assert retained() == c
     d.cmd("clear-coredump")
     assert not d.info()["coredump"] and retained() is None
+
+
+def test_trace(board):
+    d = board.dev
+    firmware = (BUILD / "pet-test.elf").read_bytes()
+    decoder = trace.Decoder(Elf(firmware))
+
+    def new() -> list[trace.Event]:
+        events, more = [], True
+        while more:
+            part, more = decoder.part(d.trace(decoder.cursor))
+            events += part
+        return events
+
+    def points(events: list[trace.Event]) -> list[tuple]:
+        return [(e.kind, e.name, e.value) for e in events if e.kind not in ("switch", "log")]
+
+    new()
+    d.cmd("trace")
+    events = new()
+    assert not decoder.lost and [e.time for e in events] == sorted(e.time for e in events)
+    assert points(events) == [
+        ("begin", "trace command", None),
+        ("value", "small", 200),
+        ("value", "sum", 201.25),
+        ("event", "nothing special", None),
+        ("value", "inline", -5),
+        ("value", "method", 1.5),
+        ("begin", "template", None),
+        ("value", "in template", True),
+        ("end", "template", None),
+        ("begin", "template", None),
+        ("value", "in template", 1 << 40),
+        ("end", "template", None),
+        ("event", "short", None),
+        ("event", "short", None),
+        ("event", "short", None),
+        ("end", "trace command", None),
+    ]
+    (line,) = [e.value for e in events if e.kind == "log" and "test:" in e.value]
+    assert line.startswith("W (") and line.endswith("test: a warning, 7")
+    assert next(e.where for e in events if e.name == "inline").startswith("trace.cpp:")
+    assert [e.task for e in events if e.name == "short"] == ["first", "second", "third"]
+    assert {e.task for e in events if e.name == "small"} == {"httpd"}
+    ran = [(e.core, e.task) for e in events if e.kind == "switch"]
+    assert {"IDLE0", "IDLE1", "httpd", "second"} <= {task for _, task in ran}
+
+    d.set_config({"trace_tasks": False, "trace_esp": 0})
+    new()
+    d.cmd("trace")
+    events = new()
+    assert len(events) == 16 and not {"switch", "log"} & {e.kind for e in events}
+
+    boots = board.boots()
+    d.cmd("trace")
+    d.cmd("crash")
+    board.wait_boot(boots + 1)
+    board.wait()
+    events = trace.from_dump(firmware, d.coredump())
+    assert points(events[-16:]) == points(events[-32:-16]) and events[-1].name == "trace command"
+    assert [e.task for e in events[-5:]] == ["httpd", "first", "second", "third", "httpd"]
 
 
 def test_missed_health_deadline_restarts(board):

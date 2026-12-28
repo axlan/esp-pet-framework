@@ -224,17 +224,26 @@ static esp_err_t get_coredump(httpd_req_t *req)
 }
 
 #if CONFIG_PET_LOG
-// Without a query, everything kept. ?after=<X-Pet-Cursor of an earlier reply>
-// continues there.
+// ?after=<boot id>-<position> continues where an earlier reply ended.
+static bool continues(httpd_req_t *req, uint32_t *position)
+{
+    char query[48], after[24];
+    unsigned boot, at;
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "after", after, sizeof(after)) != ESP_OK ||
+        sscanf(after, "%8x-%u", &boot, &at) != 2 || boot != pet_boot_id()) {
+        return false;
+    }
+    *position = at;
+    return true;
+}
+
+// Without a query, everything kept. The X-Pet-Cursor of the reply goes into the next one.
 static esp_err_t get_log(httpd_req_t *req)
 {
-    char query[48], after[24], cursor[24], lost_text[12];
-    unsigned boot, at;
+    char cursor[24], lost_text[12];
     uint32_t pos = 0, lost;
-    bool more = httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
-                httpd_query_key_value(query, "after", after, sizeof(after)) == ESP_OK &&
-                sscanf(after, "%8x-%u", &boot, &at) == 2 && boot == pet_boot_id();
-    if (more) pos = at;
+    bool more = continues(req, &pos);
     char *text = malloc(pet_log_size());
     if (!text) return httpd_resp_send_500(req);
     size_t len = pet_log_read(&pos, text, &lost);
@@ -246,6 +255,23 @@ static esp_err_t get_log(httpd_req_t *req)
     httpd_resp_set_hdr(req, "X-Pet-Lost", lost_text);
     esp_err_t err = httpd_resp_send(req, text, len);
     free(text);
+    return err;
+}
+#endif
+
+#if CONFIG_PET_TRACE
+static esp_err_t get_trace(httpd_req_t *req)
+{
+    enum { ROOM = CONFIG_PET_TRACE_SIZE < 4096 ? CONFIG_PET_TRACE_SIZE : 4096 };  // the rest with the next request
+    uint32_t from = 0;
+    bool more = continues(req, &from);
+    pet_trace_part_t *part = malloc(sizeof(*part) + ROOM);
+    if (!part) return httpd_resp_send_500(req);
+    size_t len = pet_trace_read(more, from, part, ROOM);
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, (const char *)part, len);
+    free(part);
     return err;
 }
 #endif
@@ -278,6 +304,9 @@ esp_err_t pet_http_start(void)
         {.uri = "/api/pet/coredump", .method = HTTP_GET, .handler = get_coredump},
 #if CONFIG_PET_LOG
         {.uri = "/api/pet/log", .method = HTTP_GET, .handler = get_log},
+#endif
+#if CONFIG_PET_TRACE
+        {.uri = "/api/pet/trace", .method = HTTP_GET, .handler = get_trace},
 #endif
         {.uri = "/api/pet/cmd/*", .method = HTTP_POST, .handler = post_cmd},
         {.uri = "/api/pet/ota", .method = HTTP_POST, .handler = post_ota},

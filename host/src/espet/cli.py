@@ -8,15 +8,17 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
 import typer
 
-from . import builds, crash as crashes, discover, log as logs, release as rel, settings, setup as prov, softap
+from . import builds, crash as crashes, discover, log as logs, release as rel, settings, setup as prov, softap, trace as traces
 from .broker import Broker
 from .cable import SerialDevice, is_port
 from .device import Device
+from .elf import Elf
 from .errors import EspetError, NoAnswer, NotFound, Rejected
 from .image import Image
 
@@ -384,9 +386,9 @@ def release(
                 rel.withdraw(b, img.project)
 
 
-def crashed_elf(build: str, given: Path | None, required: bool) -> Path | None:
+def firmware_elf(build: str, given: Path | None, required: bool) -> Path | None:
     if given and not builds.matches(given, build):
-        raise EspetError(f"{given} is not the firmware that crashed, which is build {build}")
+        raise EspetError(f"{given} is not the firmware in question, which is build {build}")
     elf = given or builds.find(build)
     if not elf and required:
         raise EspetError(f"no ELF file of build {build} is archived here. Use --elf")
@@ -410,7 +412,7 @@ def log(
         raise EspetError("--elf goes with --crash, and --follow without it")
     dev = connect(device)
     if crash:
-        file = crashed_elf(dev.cmd("crash-info")["build_id"], elf, required=True)
+        file = firmware_elf(dev.cmd("crash-info")["build_id"], elf, required=True)
         text = logs.from_dump(file.read_bytes(), dev.coredump())
         emit({"log": text}, text.rstrip("\n"))
         return
@@ -441,6 +443,57 @@ def log(
 
 
 @app.command()
+def trace(
+    device: DeviceArg,
+    seconds: Annotated[float, typer.Option(help="Keep recording this long. 0: only what the device has now")] = 0,
+    output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write a file for https://ui.perfetto.dev", dir_okay=False)] = None,
+    crash: Annotated[bool, typer.Option("--crash", help="What was recorded before the last crash")] = False,
+    elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware", exists=True, dir_okay=False)] = None,
+) -> None:
+    """Show values, events and task switches that a device recorded.
+
+    The settings `trace_tasks` and `trace_esp` select whether task switches and
+    log lines take part.
+    """
+    if is_port(device):
+        raise EspetError("this needs the network")
+    if crash and seconds:
+        raise EspetError("--seconds cannot be combined with --crash")
+    dev = connect(device)
+    build = (dev.cmd("crash-info") if crash else dev.info())["build_id"]
+    firmware = firmware_elf(build, elf, required=True).read_bytes()
+    events: list[traces.Event] = []
+
+    def show(new: list[traces.Event]) -> None:
+        events.extend(new)
+        if not output:
+            for e in new:
+                if Out.json:
+                    print(json.dumps(asdict(e)))
+                elif e.kind != "switch":
+                    print(e, flush=True)
+
+    if crash:
+        show(traces.from_dump(firmware, dev.coredump()))
+    else:
+        decoder = traces.Decoder(Elf(firmware))
+        try:
+            for new in decoder.follow(dev, seconds):
+                show(new)
+        except KeyboardInterrupt:
+            pass
+        if decoder.lost:
+            note(f"note: {decoder.lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE sets the buffer size")
+    switches = sum(e.kind == "switch" for e in events)
+    span = events[-1].time - events[0].time if events else 0
+    if output:
+        traces.save(events, output)
+        emit({"path": str(output), "events": len(events), "seconds": span}, f"Wrote {len(events)} events over {span:.2f} s to {output}. Open it at https://ui.perfetto.dev")
+    elif switches:
+        note(f"{switches} task switches are not shown. Use --output to see them")
+
+
+@app.command()
 def crash(
     device: DeviceArg,
     full: Annotated[bool, typer.Option("--full", help="Download the core dump, and show every task")] = False,
@@ -467,7 +520,7 @@ def crash(
         emit(None, "No crash saved.")
         return
     build = c["build_id"]
-    elf = crashed_elf(build, elf, required=full)
+    elf = firmware_elf(build, elf, required=full)
     if full:
         dev = connect(device)
         with tempfile.TemporaryDirectory() as tmp:

@@ -99,6 +99,30 @@ Three rules keep a device recoverable:
 
 Add your own HTTP routes to `pet_http_server()` in `app_start`. `/` leads to the settings page unless you take it.
 
+### Tracing
+
+With `CONFIG_PET_TRACE=y`, an app can record values and durations with exact times:
+
+```c
+#include "esp_pet_trace.h"
+
+PET_TRACE_VALUE("temperature", celsius);   // any number or bool
+PET_TRACE_EVENT("button");
+PET_TRACE_SCOPE("i2c read");               // until the end of the block
+```
+
+`espet trace <device>` shows them. With `--seconds 10 -o trace.json` it writes a file
+for [ui.perfetto.dev](https://ui.perfetto.dev), which draws them together with the task
+that ran on each core. `--crash` shows what led to the last crash.
+
+This works in C, C++ and interrupts. Names stay in the ELF file and take no room on
+the device, so `espet` needs that file: see `crash` below. Without the option, trace
+points compile to nothing.
+
+Task switches fill the buffer (`CONFIG_PET_TRACE_SIZE`) fastest. The setting
+`trace_tasks` turns them off. `trace_esp` selects which ESP-IDF log lines are recorded
+as well: by default warnings and errors.
+
 ## What happens when things go wrong
 
 | Situation | Behaviour |
@@ -133,12 +157,13 @@ to open setup, 10 s to erase everything.
 | `release fw.bin --serve` | Offer an update through Home Assistant |
 | `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
 | `log [-f]`, `log --crash` | Last log lines, or those before the last crash |
+| `trace [--seconds N] [-o file]`, `trace --crash` | Recorded values, events and task switches |
 | `crash [--full]`, `crash --clear` | Where the last crash was, or every task at that moment |
 | `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
 
 - A device can be named by any unique part of its ID, by address, or by serial
   port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`, `log`,
-  `crash --full` and `config schema` works over a cable.
+  `trace`, `crash --full` and `config schema` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
 - `crash` needs the ELF file of the firmware that crashed. `ota` and `release` keep a
@@ -165,6 +190,7 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 |---|---|
 | `GET info`, `schema`, `config`, `coredump` | |
 | `GET log` | Last log lines, as text. `?after=` with the `X-Pet-Cursor` of an earlier reply returns only what is new |
+| `GET trace` | Recorded events, for `espet` |
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
 | `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |

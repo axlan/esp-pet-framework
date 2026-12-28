@@ -269,5 +269,5 @@ def test_crash(monkeypatch, capsys, dev, tmp_path):
     assert "f at x.c:1" in run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))[1]
     elf.write_bytes(b"another")
     code, _, err = run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))
-    assert code == 1 and "not the firmware that crashed" in err
+    assert code == 1 and "not the firmware in question" in err
     assert run(monkeypatch, capsys, "crash", dev.host, "--clear")[0] == 0 and dev.crash is None

@@ -8,7 +8,9 @@
 #include "esp_app_desc.h"
 #include "esp_attr.h"
 #include "esp_http_server.h"
+#include "esp_log.h"
 #include "esp_pet.h"
+#include "esp_pet_trace.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
@@ -60,6 +62,21 @@ static esp_err_t crash(const cJSON *args, cJSON *result, void *ctx)
     return xTaskCreate(crash_task, "crash", 2048, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_FAIL;
 }
 static const pet_command_t CRASH = {.name = "crash", .help = "Crash now", .handler = crash, .in_safe_mode = true};
+
+void trace_from_cpp(void);
+static esp_err_t trace(const cJSON *args, cJSON *result, void *ctx)
+{
+    PET_TRACE_SCOPE("trace command");
+    const volatile uint8_t small = 200;
+    PET_TRACE_VALUE("small", small);
+    PET_TRACE_VALUE("sum", 1.25 + small);
+    PET_TRACE_EVENT("nothing special");
+    ESP_LOGW("test", "a warning, %d", 7);
+    ESP_LOGI("test", "not worth it");
+    trace_from_cpp();
+    return ESP_OK;
+}
+static const pet_command_t TRACE = {.name = "trace", .help = "Record one of everything", .handler = trace};
 
 static esp_err_t hang(const cJSON *args, cJSON *result, void *ctx)
 {
@@ -146,6 +163,7 @@ void app_main(void)
     pet_register_command(&ECHO);
     pet_register_command(&CRASH);
     pet_register_command(&HANG);
+    pet_register_command(&TRACE);
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;
     ESP_ERROR_CHECK(pet_start(&cfg));

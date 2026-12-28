@@ -21,6 +21,9 @@ static void name_changed(const char *key)
 }
 
 #if CONFIG_PET_LOG
+#if CONFIG_PET_TRACE
+static void trace_changed(const char *key) { pet_trace_configure(); }
+#endif
 static void log_changed(const char *key) { pet_log_configure(); }
 #define TEXT_(x) #x
 #define TEXT(x) TEXT_(x)
@@ -37,6 +40,12 @@ static const pet_setting_t BUILTIN[] = {
 #if CONFIG_PET_LOG
     {.key = "log_esp", .type = PET_INT, .help = "ESP-IDF log lines to keep (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
 #endif
+#if CONFIG_PET_TRACE
+    {.key = "trace_esp", .type = PET_INT, .help = "ESP-IDF log lines to record in traces (0: none ... 5: all)", .def = TEXT(CONFIG_PET_TRACE_ESP_LEVEL), .min = 0, .max = 5, .on_change = trace_changed},
+#endif
+#if CONFIG_PET_TRACE_TASKS
+    {.key = "trace_tasks", .type = PET_BOOL, .help = "Record task switches in traces", .def = "true", .on_change = trace_changed},
+#endif
 };
 #define N_BUILTIN (sizeof(BUILTIN) / sizeof(BUILTIN[0]))
 
@@ -45,6 +54,7 @@ static struct {
     char *value;  // NULL: default
     bool app;
 } s_items[N_BUILTIN + CONFIG_PET_MAX_SETTINGS];
+_Static_assert(N_BUILTIN + CONFIG_PET_MAX_SETTINGS <= 64, "save() has a bit for each");
 static int s_count;
 static bool s_loaded;
 static SemaphoreHandle_t s_lock;

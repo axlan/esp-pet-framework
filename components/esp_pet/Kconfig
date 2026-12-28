@@ -73,7 +73,7 @@ menu "ESP Pet framework"
     config PET_MAX_SETTINGS
         int "Maximum number of app settings"
         default 32
-        range 0 56
+        range 0 54
 
     config PET_MAX_COMMANDS
         int "Maximum number of app commands"
@@ -150,7 +150,39 @@ menu "ESP Pet framework"
         default 120
         range 40 240
         help
-            Longer lines are cut. Every task that logs needs this much more stack.
+            Longer lines are cut. Every task that logs needs about 100 bytes more
+            stack than this.
+
+    config PET_TRACE
+        bool "Record trace points"
+        depends on PET_LOG
+        default n
+        help
+            For esp_pet_trace.h and `espet trace`.
+
+    config PET_TRACE_SIZE
+        int "Trace buffer size in bytes, a power of two"
+        depends on PET_TRACE
+        default 8192
+        range 1024 65536
+        help
+            Part of every core dump, like the log buffer.
+
+    config PET_TRACE_TASKS
+        bool "Record which task runs"
+        depends on PET_TRACE && !APPTRACE_SV_ENABLE && !ESP_TRACE_ENABLE
+        default y
+        help
+            The setting `trace_tasks` turns it off while the device runs.
+
+    config PET_TRACE_ESP_LEVEL
+        int "ESP-IDF log lines to record too (0: none, 1: errors ... 5: verbose)"
+        depends on PET_TRACE
+        default 2
+        range 0 5
+        help
+            Default of the setting `trace_esp`. This is a second copy, with exact
+            times. The log buffer has its own setting, `log_esp`.
 
     config PET_TASK_STACK
         int "Supervisor task stack size"

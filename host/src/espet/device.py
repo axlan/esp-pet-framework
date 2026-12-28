@@ -68,6 +68,10 @@ class Device:
         r = self._request("GET", "log", params={"after": cursor} if cursor else {})
         return r.content.decode(errors="replace"), r.headers["X-Pet-Cursor"], int(r.headers["X-Pet-Lost"])
 
+    def trace(self, cursor: str = "") -> bytes:
+        """Recorded events, for trace.Decoder."""
+        return self._request("GET", "trace", params={"after": cursor} if cursor else {}).content
+
     def wait(self, ready: Callable[[dict], bool], timeout: float, interval: float = 1.0) -> dict:
         """Polls info until `ready` accepts it. The device may be away meanwhile."""
         deadline = time.monotonic() + timeout

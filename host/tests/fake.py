@@ -51,7 +51,7 @@ class FakeDevice:
         if path == "info":
             configured = bool(self.config["framework"]["mqtt_host"])
             return 200, {
-                "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99,
+                "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99, "build_id": "0123456789abcdef",
                 "mqtt": {"configured": configured, "connected": configured and self.mqtt_works},
             }  # fmt: skip
         if path.startswith("log"):

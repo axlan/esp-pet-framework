@@ -7,6 +7,7 @@
 
 #include "esp_log.h"
 #include "esp_pet.h"
+#include "esp_pet_trace.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -49,7 +50,11 @@ static void count_task(void *arg)
     pet_topic(topic, sizeof(topic), "count");
     while (!s_hang) {
         int n = snprintf(text, sizeof(text), "%d", (int)++s_count);
-        pet_mqtt_publish(topic, text, n, 0, false);  // fails while offline, which is fine
+        PET_TRACE_VALUE("count", (int)s_count);
+        {
+            PET_TRACE_SCOPE("publish");
+            pet_mqtt_publish(topic, text, n, 0, false);  // fails while offline, which is fine
+        }
         pet_health_feed(health);
         vTaskDelay(pdMS_TO_TICKS(pet_get_int("period_ms")));
     }

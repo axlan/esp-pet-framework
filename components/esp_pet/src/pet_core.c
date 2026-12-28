@@ -367,6 +367,9 @@ esp_err_t pet_start(const pet_config_t *config)
 #if CONFIG_PET_LOG
     pet_log_configure();
 #endif
+#if CONFIG_PET_TRACE
+    pet_trace_configure();
+#endif
     pet_cmd_register_builtin();
     pet_mqtt_init();
 

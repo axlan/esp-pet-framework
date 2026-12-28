@@ -6,3 +6,6 @@ CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 
 # For `espet setup --port`: commands over the USB cable.
 CONFIG_PET_SERIAL=y
+
+# For `espet trace`. Remove the # to record the trace points in main.c.
+# CONFIG_PET_TRACE=y

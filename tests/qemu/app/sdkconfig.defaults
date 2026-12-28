@@ -14,3 +14,5 @@ CONFIG_ESP_COREDUMP_CHECK_BOOT=n
 
 # For `espet setup --port`: commands over the USB cable.
 CONFIG_PET_SERIAL=y
+
+CONFIG_PET_TRACE=y

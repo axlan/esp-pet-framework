@@ -12,6 +12,10 @@ if(CONFIG_PET_LOG)
     list(APPEND optional "src/pet_log.c" "src/policy/text_ring.c")
 endif()
 
+if(CONFIG_PET_TRACE)
+    list(APPEND optional "src/pet_trace.c" "src/policy/trace_ring.c")
+endif()
+
 # ESP-IDF 6 moved these to managed components. See idf_component.yml.
 if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
     set(json espressif__cjson)
@@ -34,3 +38,13 @@ idf_component_register(
                   esp_app_format esp_http_client esp_http_server esp_netif esp_partition esp_timer esp_wifi espcoredump lwip mbedtls ${mqtt} nvs_flash spi_flash
     EMBED_TXTFILES "web/index.html"
 )
+
+if(CONFIG_PET_TRACE)
+    target_linker_script(${COMPONENT_LIB} INTERFACE "linker/pet_trace.ld")
+endif()
+if(CONFIG_PET_TRACE_TASKS)
+    idf_component_get_property(freertos freertos COMPONENT_LIB)
+    target_compile_options(${freertos} PRIVATE
+        "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/src/pet_trace_freertos.h>")
+    target_link_options(${COMPONENT_LIB} INTERFACE "-u pet_trace_switched_in")
+endif()

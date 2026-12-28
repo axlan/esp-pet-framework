@@ -34,6 +34,14 @@ class Elf:
                     return address, length
         return None
 
+    def section(self, name: str) -> bytes | None:
+        sections = self._table(32, 46, "<10I")
+        names = sections[struct.unpack_from("<H", self.data, 50)[0]][4]
+        for text, _, _, _, offset, size, *_ in sections:
+            if self.data.startswith(name.encode() + b"\0", names + text):
+                return self.data[offset : offset + size]
+        return None
+
     def memory(self, address: int, size: int) -> bytes | None:
         """What was at an address, if the core dump has it."""
         for kind, offset, start, _, length, *_ in self._table(28, 42, "<8I"):
