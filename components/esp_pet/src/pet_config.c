@@ -13,47 +13,14 @@ static const char *TAG = "pet_config";
 #define NAMESPACE "pet_cfg"
 #define MAX_TEXT 255
 
-static void mqtt_changed(const char *key) { pet_mqtt_reconfigure(); }
-static void name_changed(const char *key)
-{
-    pet_net_refresh_name();
-    pet_ha_refresh();
-}
-
-#if CONFIG_PET_TRACE_TASKS
-static void trace_changed(const char *key) { pet_trace_configure(); }
-#endif
-#if CONFIG_PET_LOG
-static void log_changed(const char *key) { pet_log_configure(); }
-#define TEXT_(x) #x
-#define TEXT(x) TEXT_(x)
-#endif
-
-static const pet_setting_t BUILTIN[] = {
-    {.key = "name", .type = PET_STRING, .help = "Friendly name", .def = "", .max = 63, .on_change = name_changed},
-    {.key = "mqtt_host", .type = PET_STRING, .help = "MQTT broker (empty: MQTT off)", .def = CONFIG_PET_MQTT_HOST, .max = 127, .on_change = mqtt_changed},
-    {.key = "mqtt_port", .type = PET_INT, .help = "MQTT port (0: 1883, or 8883 with TLS)", .def = "0", .min = 0, .max = 65535, .on_change = mqtt_changed},
-    {.key = "mqtt_tls", .type = PET_BOOL, .help = "Use TLS, checked against public CAs", .def = "false", .on_change = mqtt_changed},
-    {.key = "mqtt_user", .type = PET_STRING, .help = "MQTT user name", .def = "", .max = 127, .on_change = mqtt_changed},
-    {.key = "mqtt_pass", .type = PET_STRING, .help = "MQTT password", .def = "", .max = 127, .secret = true, .on_change = mqtt_changed},
-    {.key = "ha_prefix", .type = PET_STRING, .help = "Home Assistant discovery prefix (empty: off)", .def = "homeassistant", .max = 63, .on_change = mqtt_changed},
-#if CONFIG_PET_LOG
-    {.key = "log_tags", .type = PET_STRING, .help = "What is logged, as in *=info,wifi=debug (none, error, warn, info, debug, verbose). Debug lines must be compiled in", .def = "", .max = MAX_TEXT, .on_change = log_changed},
-    {.key = "log_esp", .type = PET_INT, .help = "Log lines to keep for espet log (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
-    {.key = "log_console", .type = PET_INT, .help = "Log lines to show on the console (0: none ... 5: all)", .def = TEXT(CONFIG_PET_LOG_CONSOLE_LEVEL), .min = 0, .max = 5, .on_change = log_changed},
-#endif
-#if CONFIG_PET_TRACE_TASKS
-    {.key = "trace_tasks", .type = PET_BOOL, .help = "Record task switches in traces", .def = "true", .on_change = trace_changed},
-#endif
-};
-#define N_BUILTIN (sizeof(BUILTIN) / sizeof(BUILTIN[0]))
+#define MAX_ITEMS (16 + CONFIG_PET_MAX_SETTINGS)  // 16 for the framework, which has 11
 
 static struct {
     const pet_setting_t *def;
     char *value;  // NULL: default
     bool app;
-} s_items[N_BUILTIN + CONFIG_PET_MAX_SETTINGS];
-_Static_assert(N_BUILTIN + CONFIG_PET_MAX_SETTINGS <= 64, "save() has a bit for each");
+} s_items[MAX_ITEMS];
+_Static_assert(MAX_ITEMS <= 64, "save() has a bit for each");
 static int s_count;
 static bool s_loaded;
 static SemaphoreHandle_t s_lock;
@@ -130,7 +97,10 @@ static esp_err_t add(const pet_setting_t *d, bool app)
 static void add_builtin(void)
 {
     if (s_count) return;
-    for (size_t i = 0; i < N_BUILTIN; i++) add(&BUILTIN[i], false);
+    const pet_feature_t *f;
+    for (size_t n = 0; (f = pet_feature(n)); n++) {
+        for (size_t i = 0; i < f->setting_count; i++) ESP_ERROR_CHECK(add(&f->settings[i], false));
+    }
 }
 
 esp_err_t pet_register_setting(const pet_setting_t *setting)
@@ -177,6 +147,10 @@ esp_err_t pet_get_string(const char *key, char *buf, size_t len)
 {
     if (!len) return ESP_ERR_INVALID_SIZE;
     buf[0] = 0;
+    if (!s_loaded) {
+        ESP_LOGW(TAG, "%s: saved settings are not loaded before pet_start(), so this is the default", key);
+        add_builtin();
+    }
     lock();
     int i = find(key);
     size_t need = 0;
@@ -385,3 +359,31 @@ void pet_config_schema(cJSON *out)
         cJSON_AddItemToArray(out, o);
     }
 }
+
+// ------------------------------------------------------------------- feature
+
+static void name_changed(const char *key) { pet_signal(PET_SIGNAL_NAME, NULL); }
+
+PET_HANDLER(cmd_get)
+{
+    pet_config_values(result);
+    return ESP_OK;
+}
+
+PET_HANDLER(cmd_set)
+{
+    char err[96];
+    esp_err_t res = pet_config_patch(args, err, sizeof(err));
+    if (res != ESP_OK) cJSON_AddStringToObject(result, "error", err);
+    else pet_config_values(result);
+    return res;
+}
+
+static const pet_setting_t SETTINGS[] = {
+    {.key = "name", .type = PET_STRING, .help = "Friendly name", .def = "", .max = 63, .on_change = name_changed},
+};
+static const pet_command_t COMMANDS[] = {
+    PET_CMD("config-get", "Show settings", cmd_get),
+    PET_CMD("config-set", "Change settings, given as key=value", cmd_set, .any_args = true),
+};
+const pet_feature_t pet_feature_config = {PET_SETTINGS(SETTINGS), PET_COMMANDS(COMMANDS)};

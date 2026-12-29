@@ -59,6 +59,43 @@ static struct {
     uint32_t restart_from, restart_delay;
 } s = {.lock = portMUX_INITIALIZER_UNLOCKED};
 
+extern const pet_feature_t pet_feature_config, pet_feature_mqtt, pet_feature_ha, pet_feature_log, pet_feature_trace,
+    pet_feature_core, pet_feature_net, pet_feature_ota, pet_feature_pull, pet_feature_crash, pet_feature_cmd;
+// Settings and commands are listed in this order.
+static const pet_feature_t *const FEATURES[] = {
+    &pet_feature_config,
+#if CONFIG_PET_MQTT
+    &pet_feature_mqtt,
+#endif
+#if CONFIG_PET_HA
+    &pet_feature_ha,
+#endif
+#if CONFIG_PET_LOG
+    &pet_feature_log,
+#endif
+#if CONFIG_PET_TRACE_TASKS
+    &pet_feature_trace,
+#endif
+    &pet_feature_core,
+    &pet_feature_net,
+    &pet_feature_ota,
+#if CONFIG_PET_OTA_PULL
+    &pet_feature_pull,
+#endif
+    &pet_feature_crash,
+    &pet_feature_cmd,
+};
+#define N_FEATURES (sizeof(FEATURES) / sizeof(FEATURES[0]))
+
+const pet_feature_t *pet_feature(size_t n) { return n < N_FEATURES ? FEATURES[n] : NULL; }
+
+void pet_signal(pet_signal_t signal, const void *data)
+{
+    for (size_t i = 0; i < N_FEATURES; i++) {
+        if (FEATURES[i]->on_signal) FEATURES[i]->on_signal(signal, data);
+    }
+}
+
 // The Arduino core confirms a new image before setup() runs unless this hook
 // says otherwise, which would defeat rollback. Harmless without Arduino.
 bool verifyRollbackLater(void);
@@ -75,6 +112,12 @@ uint32_t pet_uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000);
 const char *pet_version(void)
 {
     return s.cfg.version ? s.cfg.version : esp_app_get_description()->version;
+}
+
+const char *pet_topic(char *buf, size_t len, const char *suffix)
+{
+    snprintf(buf, len, "pet/%s/%s", pet_id(), suffix);
+    return buf;
 }
 
 void pet_wake(void)
@@ -188,7 +231,7 @@ static void do_restart(void)
 {
     ESP_LOGW(TAG, "restarting");
     pet_post(PET_EVENT_RESTARTING, NULL, 0);
-    pet_mqtt_shutdown();
+    pet_signal(PET_SIGNAL_RESTART, NULL);
     vTaskDelay(pdMS_TO_TICKS(200));
     esp_restart();
 }
@@ -213,7 +256,7 @@ static void check_health(uint32_t now)
                     ESP_LOGI(TAG, "new image confirmed");
                     s.pending_image = false;
                     s_offline_ota = 0;
-                    pet_ha_publish_update();
+                    pet_signal(PET_SIGNAL_OTA, NULL);
                 }
                 break;
             case VERIFY_ROLLBACK:
@@ -265,8 +308,9 @@ static void pet_task(void *arg)
     for (;;) {
         esp_task_wdt_reset();
         uint32_t now = pet_now_ms();
-        pet_net_tick();
-        pet_mqtt_tick();
+        for (size_t i = 0; i < N_FEATURES; i++) {
+            if (FEATURES[i]->tick) FEATURES[i]->tick();
+        }
         pet_http_tick(now);
         check_health(now);
 #if CONFIG_PET_BUTTON_GPIO >= 0
@@ -364,14 +408,10 @@ esp_err_t pet_start(const pet_config_t *config)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
 
     pet_config_load();
-#if CONFIG_PET_LOG
-    pet_log_configure();
-#endif
-#if CONFIG_PET_TRACE
-    pet_trace_configure();
-#endif
-    pet_cmd_register_builtin();
-    pet_mqtt_init();
+    pet_cmd_init();
+    for (size_t i = 0; i < N_FEATURES; i++) {
+        if (FEATURES[i]->init) FEATURES[i]->init();
+    }
 
     // From here on a failure is logged but does not stop the app. A new image
     // without a working network or HTTP server is never confirmed.
@@ -433,8 +473,10 @@ void pet_info_json(cJSON *out)
     cJSON_AddNumberToObject(out, "heap_free", esp_get_free_heap_size());
     cJSON_AddNumberToObject(out, "heap_min", esp_get_minimum_free_heap_size());
     pet_net_info(cJSON_AddObjectToObject(out, "wifi"));
+#if CONFIG_PET_MQTT
     cJSON *mqtt = cJSON_AddObjectToObject(out, "mqtt");
     cJSON_AddBoolToObject(mqtt, "configured", pet_mqtt_configured());
     cJSON_AddBoolToObject(mqtt, "connected", pet_mqtt_connected());
+#endif
     pet_ota_info(cJSON_AddObjectToObject(out, "ota"));
 }

@@ -20,8 +20,6 @@ const char *pet_net_state(void)
 bool pet_net_setup_open(void) { return s_setup; }
 int pet_net_setup_clients(void) { return 0; }
 void pet_net_request_setup(void) { s_setup = true; }
-void pet_net_refresh_name(void) {}
-void pet_net_tick(void) {}
 int pet_net_rssi(void) { return -42; }
 bool pet_net_setup_url(int socket, char *url, size_t len) { return false; }
 
@@ -83,3 +81,5 @@ esp_err_t pet_net_start(void)
     esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, on_ip, NULL);
     return esp_eth_start(h);
 }
+
+const pet_feature_t pet_feature_net = {.commands = pet_net_commands, .command_count = PET_NET_COMMANDS};

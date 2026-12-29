@@ -1,4 +1,6 @@
-// Records log lines without formatting them. See policy/log_args.h.
+// Records log lines: without formatting them, see policy/log_args.h, or as finished
+// text with CONFIG_PET_LOG_DEFERRED=n. The host tells the two apart by the address
+// at the start of a record, which is 0 before text.
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -16,7 +18,17 @@ PET_RECORDER(s_recorder, pet_log_records, CONFIG_PET_LOG_SIZE);
 static vprintf_like_t s_console;
 static atomic_int s_level = CONFIG_PET_LOG_ESP_LEVEL, s_console_level = CONFIG_PET_LOG_CONSOLE_LEVEL;
 
+#if CONFIG_PET_LOG_DEFERRED
 extern const char _rodata_start, _rodata_end;  // the constants of this firmware, from ESP-IDF's linker script
+
+// 0 if the line has something that the host could not finish.
+static size_t defer(uint8_t *out, size_t room, const char *format, va_list args)
+{
+    return log_args_pack(out, room, &_rodata_start, &_rodata_end, format, args);
+}
+#else
+static size_t defer(uint8_t *out, size_t room, const char *format, va_list args) { return 0; }
+#endif
 
 static int level_of(const char *format, va_list args)
 {
@@ -44,7 +56,7 @@ static void keep(const char *format, va_list args)
     uint8_t line[TRACE_MAX_PAYLOAD];
     va_list copy;
     va_copy(copy, args);
-    size_t len = log_args_pack(line, sizeof(line), &_rodata_start, &_rodata_end, format, copy);
+    size_t len = defer(line, sizeof(line), format, copy);
     va_end(copy);
     if (!len) {  // finished text, after an address of 0
         memset(line, 0, 4);
@@ -104,7 +116,7 @@ static void set_tags(void)
     strcpy(applied, wanted);
 }
 
-void pet_log_configure(void)
+static void configure(void)
 {
     set_tags();
     s_level = (int)pet_get_int("log_esp");
@@ -115,3 +127,14 @@ size_t pet_log_read(bool more, uint32_t from, pet_record_part_t *out, size_t roo
 {
     return pet_record_read(&s_recorder, more, from, out, room);
 }
+
+static void changed(const char *key) { configure(); }
+
+#define TEXT_(x) #x
+#define TEXT(x) TEXT_(x)
+static const pet_setting_t SETTINGS[] = {
+    {.key = "log_tags", .type = PET_STRING, .help = "What is logged, as in *=info,wifi=debug (none, error, warn, info, debug, verbose). Debug lines must be compiled in", .def = "", .on_change = changed},
+    {.key = "log_esp", .type = PET_INT, .help = "Log lines to keep for espet log (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = changed},
+    {.key = "log_console", .type = PET_INT, .help = "Log lines to show on the console (0: none ... 5: all)", .def = TEXT(CONFIG_PET_LOG_CONSOLE_LEVEL), .min = 0, .max = 5, .on_change = changed},
+};
+const pet_feature_t pet_feature_log = {PET_SETTINGS(SETTINGS), .init = configure};

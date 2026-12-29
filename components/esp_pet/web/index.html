@@ -35,7 +35,7 @@ function el(t,p,...k){const e=Object.assign(document.createElement(t),p);e.appen
 async function info(){try{
   const i=await api('info');$('name').textContent=document.title=i.name
   $('info').textContent=`${i.project} ${i.version}, `+(i.wifi.connected?`connected to ${i.wifi.ssid} at ${i.wifi.ip}`:'not connected to WiFi')
-    +(i.mqtt.configured?`, MQTT ${i.mqtt.connected?'connected':'not connected'}`:'')+(i.safe_mode?'. SAFE MODE: the app is not running.':'')
+    +(i.mqtt&&i.mqtt.configured?`, MQTT ${i.mqtt.connected?'connected':'not connected'}`:'')+(i.safe_mode?'. SAFE MODE: the app is not running.':'')
   return i}catch(e){}}
 $('scan').onclick=async()=>{const b=$('scan');b.disabled=true;b.textContent='Searching…'
   try{const d=(await api('cmd/wifi-scan','POST')).result;$('nets').replaceChildren(...d.networks.map(n=>

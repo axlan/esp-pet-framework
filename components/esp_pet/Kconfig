@@ -1,7 +1,17 @@
 menu "ESP Pet framework"
 
+    config PET_MQTT
+        bool "MQTT"
+        default y
+
+    config PET_HA
+        bool "Home Assistant discovery"
+        depends on PET_MQTT
+        default y
+
     config PET_MQTT_HOST
         string "Default MQTT broker"
+        depends on PET_MQTT
         default ""
         help
             Used until a broker is configured. Leave empty to keep MQTT off.
@@ -24,14 +34,17 @@ menu "ESP Pet framework"
     config PET_SETUP_DELAY_S
         int "Open setup after this many seconds without WiFi"
         default 180
+        range 1 86400
 
     config PET_RECOVERY_RETRY_S
         int "Seconds between WiFi retries while setup is open"
         default 60
+        range 5 86400
 
     config PET_CLIENT_PAUSE_S
         int "Longest retry pause for a setup client, in seconds"
         default 600
+        range 5 86400
 
     config PET_DEAD_LINK_S
         int "Reassociate after the gateway and broker are silent this long, in seconds"
@@ -54,10 +67,12 @@ menu "ESP Pet framework"
     config PET_HEALTHY_AFTER_S
         int "Forget earlier crashes after running this many seconds"
         default 300
+        range 1 86400
 
     config PET_SAFE_MODE_RETRY_S
         int "Leave safe mode to retry the app after this many seconds"
         default 600
+        range 1 86400
         help
             Each retry that ends in safe mode again makes the next wait 4 times
             longer, up to a day.
@@ -65,22 +80,28 @@ menu "ESP Pet framework"
     config PET_CONFIRM_AFTER_S
         int "Confirm a new image after it is healthy for this many seconds"
         default 60
+        range 1 3600
 
     config PET_CONFIRM_TIMEOUT_S
         int "Roll back a new image that is not confirmed after this many seconds"
         default 300
+        range 10 86400
+        help
+            Must be longer than the time above.
 
     config PET_MAX_SETTINGS
         int "Maximum number of app settings"
         default 32
-        range 0 54
+        range 0 48
 
     config PET_MAX_COMMANDS
         int "Maximum number of app commands"
         default 32
+        range 0 256
 
     config PET_MAX_HA_ENTITIES
         int "Maximum number of app Home Assistant entities"
+        depends on PET_HA
         default 16
         range 1 64
 
@@ -92,14 +113,17 @@ menu "ESP Pet framework"
     config PET_HTTP_MAX_BODY
         int "Largest JSON request body"
         default 4096
+        range 512 65536
 
     config PET_HTTP_APP_ROUTES
         int "HTTP routes reserved for the app"
         default 8
+        range 0 64
 
     config PET_HTTP_STACK
         int "HTTP server stack size"
         default 6144
+        range 4096 65536
 
     config PET_HTTP_STUCK_S
         int "Restart if the HTTP server does not answer for this many seconds (0: never)"
@@ -112,7 +136,9 @@ menu "ESP Pet framework"
 
     config PET_MQTT_MAX_MESSAGE
         int "Largest MQTT message to accept"
+        depends on PET_MQTT
         default 8192
+        range 256 65536
 
     config PET_SERIAL
         bool "Accept commands on the serial console"
@@ -127,21 +153,37 @@ menu "ESP Pet framework"
         int "Serial command task stack size"
         depends on PET_SERIAL
         default 6144
+        range 4096 65536
 
-    config PET_OTA_CHANGED
-        bool "Let `espet ota` send only the sectors that changed"
+    config PET_OTA_SECTORS
+        bool "Accept updates of only what changed"
         default y
         help
-            Makes updates fast while developing. The app is then linked behind
-            the framework, with room to grow, which takes up to 70 KB of flash.
-            Not needed in released firmware: `espet release` sends whole images.
+            Lets `espet ota` keep the parts of the slot that are the same in the new
+            firmware, if it has the image of what the slot holds. That saves the time
+            to erase and write them. Without this, it sends whole images.
+
+    config PET_OTA_PULL
+        bool "Download updates when told to"
+        default y
+        help
+            For the command `update`, Home Assistant and `espet release`. Not needed
+            for `espet ota`.
 
     config PET_LOG
         bool "Keep the last log lines in RAM"
         default y
         help
-            For `espet log`, and to see what was logged before a crash. Lines are
-            not kept as text, so espet needs the ELF file of the firmware.
+            For `espet log`, and to see what was logged before a crash.
+
+    config PET_LOG_DEFERRED
+        bool "Leave the formatting of log lines to espet"
+        depends on PET_LOG
+        default y
+        help
+            Keeps numbers and the addresses of text. That takes the task that logs
+            less time, and the buffer and the network less room. But espet needs the
+            ELF file of the firmware. Without this, lines are kept as text.
 
     config PET_LOG_SIZE
         int "Log buffer size in bytes, a power of two"
@@ -195,6 +237,7 @@ menu "ESP Pet framework"
     config PET_TASK_STACK
         int "Supervisor task stack size"
         default 4096
+        range 3072 65536
 
     config PET_TASK_PRIORITY
         int "Supervisor task priority"

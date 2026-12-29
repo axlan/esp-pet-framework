@@ -33,3 +33,15 @@ int log_tags_find(const char *text, const char *tag)
     }
     return found;
 }
+
+int log_line_level(const char *line)
+{
+    if (line[0] == '\033') {
+        line = strchr(line, 'm');
+        if (!line) return 0;
+        line++;
+    }
+    static const char LETTERS[] = "EWIDV";
+    const char *l = line[0] ? strchr(LETTERS, line[0]) : NULL;
+    return l && line[1] == ' ' && line[2] == '(' ? (int)(l - LETTERS) + 1 : 0;
+}

@@ -26,14 +26,18 @@ static const entity_t BUILTIN[] = {
                   "\"avty_t\":\"{base}/status\"}"},
     {"restart", "{\"p\":\"button\",\"name\":\"Restart\",\"dev_cla\":\"restart\",\"ent_cat\":\"config\","
                 "\"cmd_t\":\"{base}/cmd/reboot\",\"pl_prs\":\"{}\",\"avty_t\":\"{base}/status\"}"},
+#if CONFIG_PET_OTA_PULL
     {"firmware", "{\"p\":\"update\",\"name\":\"Firmware\",\"dev_cla\":\"firmware\",\"ent_cat\":\"config\","
                  "\"stat_t\":\"{base}/update\",\"cmd_t\":\"{base}/cmd/update\",\"pl_inst\":\"{}\","
                  "\"avty_t\":\"{base}/status\"}"},
+#endif
 };
 
 static entity_t s_app[CONFIG_PET_MAX_HA_ENTITIES];
 static int s_app_count;  // entries below it never change
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void refresh(void);
 
 esp_err_t pet_ha_add_entity(const char *object_id, const char *json)
 {
@@ -43,7 +47,7 @@ esp_err_t pet_ha_add_entity(const char *object_id, const char *json)
     if (fits) s_app[s_app_count++] = (entity_t){object_id, json};
     portEXIT_CRITICAL(&s_lock);
     if (!fits) return ESP_ERR_NO_MEM;
-    pet_ha_refresh();
+    refresh();
     return ESP_OK;
 }
 
@@ -117,11 +121,12 @@ static void publish_discovery(void)
     free(text);
 }
 
-void pet_ha_publish_update(void)
+static void publish_update(void)
 {
+#if CONFIG_PET_OTA_PULL
     if (!pet_mqtt_connected()) return;
     char version[33];
-    pet_ota_get_release(version, sizeof(version), NULL, 0, NULL, 0);
+    pet_pull_version(version, sizeof(version));
     int percent = pet_ota_percent();
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "installed_version", pet_version());
@@ -132,13 +137,14 @@ void pet_ha_publish_update(void)
     else cJSON_AddNullToObject(o, "update_percentage");
     pet_mqtt_publish_json("update", o, true);
     cJSON_Delete(o);
+#endif
 }
 
-void pet_ha_refresh(void)
+static void refresh(void)
 {
     if (!pet_mqtt_connected()) return;
     publish_discovery();
-    pet_ha_publish_update();
+    publish_update();
 }
 
 // Where Home Assistant announces that it has started. False if discovery is off.
@@ -150,19 +156,35 @@ static bool birth_topic(char *buf, size_t len)
     return prefix[0] != 0;
 }
 
-void pet_ha_on_message(const char *topic, const char *data, size_t len)
+static void on_message(const pet_message_t *m)
 {
     char birth[80];
-    if (len == 6 && !memcmp(data, "online", 6) && birth_topic(birth, sizeof(birth)) &&
-        !strcmp(topic, birth)) {
-        pet_ha_refresh();
+    if (m->len == 6 && !memcmp(m->data, "online", 6) && birth_topic(birth, sizeof(birth)) &&
+        !strcmp(m->topic, birth)) {
+        refresh();
     }
 }
 
-void pet_ha_on_connected(void)
+static void on_connected(void)
 {
     // Not a lasting subscription, because the prefix is a setting.
     char birth[80];
     if (birth_topic(birth, sizeof(birth))) pet_mqtt_subscribe_now(birth, 0);
-    pet_ha_refresh();
+    refresh();
 }
+
+static void on_signal(pet_signal_t signal, const void *data)
+{
+    if (signal == PET_SIGNAL_MQTT_UP) on_connected();
+    if (signal == PET_SIGNAL_MQTT_MESSAGE) on_message(data);
+    if (signal == PET_SIGNAL_NAME) refresh();
+    if (signal == PET_SIGNAL_OTA) publish_update();
+}
+
+// Applied by connecting again, which also moves the subscription.
+static void prefix_changed(const char *key) { pet_mqtt_reconfigure(); }
+
+static const pet_setting_t SETTINGS[] = {
+    {.key = "ha_prefix", .type = PET_STRING, .help = "Home Assistant discovery prefix (empty: off)", .def = "homeassistant", .max = 63, .on_change = prefix_changed},
+};
+const pet_feature_t pet_feature_ha = {PET_SETTINGS(SETTINGS), .on_signal = on_signal};

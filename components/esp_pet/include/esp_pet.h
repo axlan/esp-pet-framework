@@ -12,6 +12,7 @@
 #include "cJSON.h"
 #include "esp_err.h"
 #include "esp_event.h"
+#include "sdkconfig.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -70,10 +71,15 @@ typedef struct {
     const char *def;            // default, as text
     double min, max;            // numbers: ignored when both are 0. Strings: max length
     bool secret;                // never readable over the network
-    void (*on_change)(const char *key);  // runs on the HTTP server task
+    // Runs on the task that made the change: that of the HTTP server, MQTT or the
+    // serial port, or the one that called pet_set(). So return quickly.
+    void (*on_change)(const char *key);
 } pet_setting_t;
 
 esp_err_t pet_register_setting(const pet_setting_t *setting);  // before pet_start()
+
+// Saved values are only there after pet_start() has begun, so in app_start and later.
+// Before that, these return the default and log a warning.
 
 int64_t pet_get_int(const char *key);
 bool pet_get_bool(const char *key);
@@ -106,27 +112,47 @@ typedef struct {
     pet_command_fn_t handler;
     void *ctx;
     bool in_safe_mode;          // usable when app_start has not run
+    bool any_args;              // the handler checks the arguments itself, and `args` is not used
 } pet_command_t;
 
 esp_err_t pet_register_command(const pet_command_t *command);
 
 // --------------------------------------------------------------------- MQTT
 
+// With CONFIG_PET_MQTT=n these do nothing and return ESP_ERR_NOT_SUPPORTED, and so
+// does pet_ha_add_entity() with CONFIG_PET_HA=n.
+
 // Payload is not terminated. Runs on the MQTT task.
 typedef void (*pet_mqtt_fn_t)(const char *topic, const char *data, size_t len, void *ctx);
 
+#if CONFIG_PET_MQTT
 // Restored on every reconnect. `topic` may use + and #, and is copied.
 esp_err_t pet_mqtt_subscribe(const char *topic, int qos, pet_mqtt_fn_t fn, void *ctx);
 // ESP_ERR_INVALID_STATE while disconnected; nothing is queued.
 esp_err_t pet_mqtt_publish(const char *topic, const void *data, size_t len, int qos, bool retain);
 bool pet_mqtt_connected(void);
+#else
+static inline esp_err_t pet_mqtt_subscribe(const char *topic, int qos, pet_mqtt_fn_t fn, void *ctx)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+static inline esp_err_t pet_mqtt_publish(const char *topic, const void *data, size_t len, int qos, bool retain)
+{
+    return ESP_ERR_NOT_SUPPORTED;
+}
+static inline bool pet_mqtt_connected(void) { return false; }
+#endif
 // Writes "pet/<id>/<suffix>" and returns buf.
 const char *pet_topic(char *buf, size_t len, const char *suffix);
 
+#if CONFIG_PET_HA
 // Adds a Home Assistant entity. `json` is the body of an MQTT discovery
 // component, e.g. {"p":"sensor","name":"Lux","stat_t":"{base}/lux"}.
 // {base} becomes "pet/<id>". unique_id is filled in. Strings are not copied.
 esp_err_t pet_ha_add_entity(const char *object_id, const char *json);
+#else
+static inline esp_err_t pet_ha_add_entity(const char *object_id, const char *json) { return ESP_ERR_NOT_SUPPORTED; }
+#endif
 
 // ------------------------------------------------------------------- health
 

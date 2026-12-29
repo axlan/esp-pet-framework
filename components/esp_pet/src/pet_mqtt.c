@@ -50,12 +50,6 @@ static char s_host[128], s_user[128], s_pass[128];
 bool pet_mqtt_connected(void) { return s.connected && !s.dirty; }
 bool pet_mqtt_configured(void) { return s.configured; }
 
-const char *pet_topic(char *buf, size_t len, const char *suffix)
-{
-    snprintf(buf, len, "pet/%s/%s", pet_id(), suffix);
-    return buf;
-}
-
 // The connected client, or NULL. It is not destroyed until client_release().
 static esp_mqtt_client_handle_t client_acquire(void)
 {
@@ -163,7 +157,7 @@ static void dispatch(const char *topic, const char *data, size_t len, bool retai
         else run_command(topic + strlen(prefix), data, len);
         return;
     }
-    pet_ha_on_message(topic, data, len);
+    pet_signal(PET_SIGNAL_MQTT_MESSAGE, &(pet_message_t){topic, data, len});
     for (sub_t *sub = first_sub(); sub; sub = sub->next) {
         if (topic_match(sub->topic, topic)) sub->fn(topic, data, len, sub->ctx);
     }
@@ -197,6 +191,27 @@ static void on_data(const esp_mqtt_event_t *e)
     s.rx[s.rx_len] = 0;
     dispatch(s.rx_topic, s.rx, s.rx_len, e->retain);
     drop_partial();
+}
+
+static void publish_crash(void)
+{
+    char topic[80];
+    cJSON *o = cJSON_CreateObject();
+    // An empty message removes the retained one, also when the crash was erased
+    // while the broker was away.
+    if (pet_crash_json(o) == ESP_OK) pet_mqtt_publish_json("crash", o, true);
+    else pet_mqtt_publish(pet_topic(topic, sizeof(topic), "crash"), "", 0, 1, true);
+    cJSON_Delete(o);
+}
+
+static void publish_pull_failed(const char *why)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "cmd", "update");
+    cJSON_AddBoolToObject(o, "ok", false);
+    cJSON_AddStringToObject(o, "error", why);
+    pet_mqtt_publish_json("resp", o, false);
+    cJSON_Delete(o);
 }
 
 static void publish_state(void)
@@ -233,8 +248,8 @@ static void on_connected(esp_mqtt_client_handle_t client)
     pet_mqtt_publish_json("info", info, true);
     cJSON_Delete(info);
     publish_state();
-    pet_crash_publish();
-    pet_ha_on_connected();
+    publish_crash();
+    pet_signal(PET_SIGNAL_MQTT_UP, NULL);
     pet_post(PET_EVENT_MQTT_CONNECTED, NULL, 0);
     pet_wake();
 }
@@ -278,16 +293,8 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static void on_release(const char *topic, const char *data, size_t len, void *ctx)
+static void init(void)
 {
-    pet_ota_set_release(data, len);
-}
-
-void pet_mqtt_init(void)
-{
-    char topic[80];
-    snprintf(topic, sizeof(topic), "pet/%s/release", pet_cfg()->project);
-    pet_mqtt_subscribe(topic, 1, on_release, NULL);
     pet_topic(s.status_topic, sizeof(s.status_topic), "status");
     pet_get_string("mqtt_host", s_host, sizeof(s_host));
     s.configured = s_host[0] != 0;
@@ -347,7 +354,7 @@ static bool rebuild(void)
         .credentials.authentication.password = s_pass[0] ? s_pass : NULL,
         .session.last_will = {.topic = s.status_topic, .msg = "offline", .qos = 1, .retain = true},
         .session.keepalive = 30,
-        .network.disable_auto_reconnect = true,  // pet_mqtt_tick() has the backoff
+        .network.disable_auto_reconnect = true,  // tick() has the backoff
         .network.timeout_ms = 5000,
         .buffer.size = 2048,
     };
@@ -366,7 +373,7 @@ static bool rebuild(void)
     return false;
 }
 
-void pet_mqtt_tick(void)
+static void tick(void)
 {
     if (!pet_is_online()) return;
     uint32_t now = pet_now_ms();
@@ -390,7 +397,21 @@ void pet_mqtt_tick(void)
     }
 }
 
-void pet_mqtt_shutdown(void)
+static void on_signal(pet_signal_t signal, const void *data)
 {
-    if (s.connected) pet_mqtt_publish(s.status_topic, "offline", 7, 0, true);
+    if (!s.connected) return;
+    if (signal == PET_SIGNAL_CRASH) publish_crash();
+    if (signal == PET_SIGNAL_PULL_FAILED) publish_pull_failed(data);
+    if (signal == PET_SIGNAL_RESTART) pet_mqtt_publish(s.status_topic, "offline", 7, 0, true);
 }
+
+static void changed(const char *key) { pet_mqtt_reconfigure(); }
+
+static const pet_setting_t SETTINGS[] = {
+    {.key = "mqtt_host", .type = PET_STRING, .help = "MQTT broker (empty: MQTT off)", .def = CONFIG_PET_MQTT_HOST, .max = 127, .on_change = changed},
+    {.key = "mqtt_port", .type = PET_INT, .help = "MQTT port (0: 1883, or 8883 with TLS)", .def = "0", .min = 0, .max = 65535, .on_change = changed},
+    {.key = "mqtt_tls", .type = PET_BOOL, .help = "Use TLS, checked against public CAs", .def = "false", .on_change = changed},
+    {.key = "mqtt_user", .type = PET_STRING, .help = "MQTT user name", .def = "", .max = 127, .on_change = changed},
+    {.key = "mqtt_pass", .type = PET_STRING, .help = "MQTT password", .def = "", .max = 127, .secret = true, .on_change = changed},
+};
+const pet_feature_t pet_feature_mqtt = {PET_SETTINGS(SETTINGS), .init = init, .tick = tick, .on_signal = on_signal};
