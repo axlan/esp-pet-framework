@@ -6,6 +6,7 @@
   `uv run --project host pytest tests/qemu -n 2 -k "test_log or test_levels"`
 - Run the full suite once before merging:
   `uv run --project host pytest tests/qemu -n 4`
-- Build first with `scripts/idf.sh tests/qemu/app build`. If a Kconfig default or
+- Build first with `scripts/idf.sh tests/qemu/app build`, and for `test_simple_variant`
+  as the README says under Testing. If a Kconfig default or
   `sdkconfig.defaults` has changed, delete `tests/qemu/app/sdkconfig` before that, or
   the old values stay in use.

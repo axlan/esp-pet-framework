@@ -1,23 +1,35 @@
 name: CI
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
+concurrency:  # a newer push to the same pull request makes the older run useless
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   policy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - run: cmake -S tests/policy -B tests/policy/build && cmake --build tests/policy/build && ctest --test-dir tests/policy/build --output-on-failure
 
   host:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with: {enable-cache: true, cache-dependency-glob: host/uv.lock}
       - run: uv run --project host pytest host/tests host/gui/tests
+      - name: Install with pip
+        run: python3 -m venv /tmp/venv && /tmp/venv/bin/pip install ./host ./host/gui && /tmp/venv/bin/python -c 'import espet_gui'
 
   firmware:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -33,8 +45,33 @@ jobs:
       - run: scripts/idf.sh examples/${{ matrix.example }} -DIDF_TARGET=${{ matrix.target }} build
       - run: scripts/check_size.sh examples/${{ matrix.example }}
 
+  minimal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        idf: [v5.5.7, v6.1.1]
+    env:
+      IDF_VERSION: ${{ matrix.idf }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/idf.sh tests/variants build
+      - name: The app got sections of its own
+        run: grep -q 'libmain.a:' tests/variants/build/esp-idf/esp_system/ld/sections.ld
+
+  platformio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with: {enable-cache: true, cache-dependency-glob: host/uv.lock}
+      - run: uvx --from platformio pio run -d examples/platformio_idf -e usb
+
   emulator:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -44,5 +81,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+        with: {enable-cache: true, cache-dependency-glob: host/uv.lock}
       - run: scripts/idf.sh tests/qemu/app build
+      - run: scripts/idf.sh tests/qemu/app -B build/text -DSDKCONFIG=build/text/sdkconfig -DPET_VARIANT=text build
       - run: uv run --project host pytest tests/qemu -n 3

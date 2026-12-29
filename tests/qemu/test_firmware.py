@@ -7,9 +7,10 @@ import time
 
 import httpx
 import pytest
-from conftest import BUILD, HOST, free_port
+from conftest import BUILD, HOST, TEXT, free_port
 
-from espet import Device, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, trace
+from espet import Device, Image, NotFound, Rejected, RolledBack, SerialDevice, builds, crash, trace
+from espet.device import changed_sectors
 from espet.elf import Elf
 from espet.errors import NoAnswer
 from espet.release import Server, announce
@@ -27,6 +28,7 @@ def test_http_api(board):
     assert home.status_code == 302 and home.headers["location"] == "/pet"
     assert httpx.get(f"http://{d.host}/generate_204").status_code == 404
     assert httpx.post(f"http://{d.host}/", content=b"x").status_code == 404
+    assert httpx.get(f"http://{d.host}/api/pet/nothing").json()["error"] == "not found"
 
     schema = d.schema()
     assert {"level", "label", "mqtt_host"} <= {s["key"] for s in schema["settings"]}
@@ -113,81 +115,97 @@ def test_good_ota_is_confirmed_and_can_be_undone(board):
     assert board.wait(lambda i: i["version"] == "1.0.0")["ota"]["confirmed"]
 
 
-def test_ota_sends_only_what_changed(board):
+def install(board, image) -> int:
+    sent = board.dev.push(image)
+    board.wait(lambda i: i["ota"]["elf_sha256"] == image.elf_sha256 and i["ota"]["confirmed"], 150)
+    return sent
+
+
+def test_updates_keep_what_the_slot_has(board):
     d = board.dev
-    first, second = board.image("2.0.0"), board.image("3.0.0")
-    # The other slot is empty, so the rest comes from the running one.
-    assert d.push(first) < 5 * 4096
-    board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
-    # Now the other slot has nearly all of it.
-    assert d.push(second) < 5 * 4096
-    i = board.wait(lambda i: i["version"] == "3.0.0" and i["ota"]["confirmed"], 150)
-    assert i["ota"]["slot"] == "ota_0"
-    sizes = {a: int.from_bytes(board.flash.read_bytes()[a : a + 1], "little") for a in (0x20000, 0x200000)}
-    assert set(sizes.values()) == {0xE9}
-    for image, at in ((first, 0x200000), (second, 0x20000)):
-        assert board.flash.read_bytes()[at : at + len(image.data)] == image.data
-    for count in (0, 5000, 2**20 + 1):  # the last one is one sector in 32 bits
-        with pytest.raises(Rejected, match="fit"):
-            d._request("GET", "ota/hashes", params={"count": count})
+    base = board.archive()
+    assert "other_elf_sha256" not in d.info()["ota"]  # that slot is empty
+    first, second, third = board.image("2.0.0", fill=True), board.image("3.0.0"), board.image("4.0.0", moved=True)
+    assert install(board, first) == len(first.data)
+    board.archive("2.0.0")
+    assert d.info()["ota"]["other_elf_sha256"] == Image.load(BUILD / "pet-test.bin").elf_sha256
+    assert install(board, second) < 4 * 4096  # it goes where the first image was
+    assert board.flash.read_bytes()[0x20000:][: len(second.data)] == second.data != base
+    assert 32 * 4096 < install(board, third) < 45 * 4096  # in place of the one with 128 KB of noise
+    assert board.flash.read_bytes()[0x200000:][: len(third.data)] == third.data
+    assert d.info()["ota"]["slot"] == "ota_1"
 
 
-def test_ota_copies_sectors_that_moved(board):
-    """A larger app moves what is behind it. The device has that, only elsewhere."""
-    image = board.image("2.0.0", moved=True)
-    at = (image.data.index(b"ballast:") // 4096 + 1) * 4096
-    assert image.data[at : at + 8 * 4096] == image.data[4096 : 9 * 4096]
-    assert board.dev.push(image) < 5 * 4096
-    board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
-    assert board.flash.read_bytes()[0x200000:][: len(image.data)] == image.data
-
-
-def test_interrupted_ota_leaves_no_image_to_roll_back_to(board):
+def test_a_slot_with_other_contents_gets_the_whole_image(board):
     d = board.dev
-    d.ota(board.image("2.0.0"), timeout=150)
+    board.archive()
+    install(board, board.image("2.0.0"))
+    board.power_off()
+    flash = bytearray(board.flash.read_bytes())
+    flash[0x20000 + 300_000] ^= 1  # still with the ID of the archived image
+    board.flash.write_bytes(flash)
+    board.power_on()
+    board.wait()
+    said = []
+    image = board.image("3.0.0")
+    assert d.push(image, status=said.append) == len(image.data) and "damaged" in said[1]
+    board.wait(lambda i: i["version"] == "3.0.0" and i["ota"]["confirmed"], 150)
+
+
+def test_bad_lists_of_sectors_are_refused(board):
+    d = board.dev
+    base = board.archive()
+    install(board, board.image("2.0.0"))
+    image, id = board.image("3.0.0"), d.info()["ota"]["other_elf_sha256"]
+
+    def refused(data: bytes, why: str, base: str = id, size: int = len(image.data)) -> None:
+        with pytest.raises(Rejected, match=why):
+            d._upload(data, {"X-Pet-Base": base, "X-Pet-Size": str(size)}, None)
+
+    good = changed_sectors(base, image.data)
+    refused(good, "another build", base="0" * 64)
+    refused(good, "the slot holds", size=2**31)
+    refused(b"\0" + good[1:], "first sector is missing")
+    refused(b"junk" * 5000, "first sector is missing|not an ESP")
+    assert d.info()["ota"]["other_elf_sha256"] == id  # nothing was erased for these
+    refused(good + b"x", "more data")
+    assert "other_elf_sha256" not in d.info()["ota"] and not d.info()["ota"]["can_rollback"]
+    refused(good, "another build")  # as the slot has nothing any more
+    assert board.boots() == 2 and not d.info()["ota"]["busy"]
+    install(board, image)
+
+
+def test_interrupted_update_leaves_no_image_to_roll_back_to(board):
+    d = board.dev
+    board.archive()
+    install(board, board.image("2.0.0"))
     assert d.info()["ota"]["can_rollback"]
     image = board.image("3.0.0", fill=True)
-    ballast = range(image.data.index(random.Random("3.0.0").randbytes(64)) // 4096 + 1, len(image.data) // 4096)[:30]
-
-    def arrived() -> int:
-        slot = board.flash.read_bytes()[0x20000:]
-        return sum(slot[i * 4096 : i * 4096 + 4096] == image.data[i * 4096 : i * 4096 + 4096] for i in ballast)
 
     def cut(done, total):
+        assert total < 45 * 4096
         if done > total // 2:
+            # All of it can be on the way before the device begins.
             deadline = time.monotonic() + 60
-            while arrived() < 8 and time.monotonic() < deadline:
-                time.sleep(0.05)
+            while board.flash.read_bytes()[0x20000:0x21000] != b"\xff" * 4096:
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
             board.power_off()
 
-    with pytest.raises(Exception):
+    with pytest.raises(NotFound):
         d.push(image, progress=cut)
     board.power_on()
     i = board.wait()
-    assert i["version"] == "2.0.0" and not i["ota"]["can_rollback"]
+    assert i["version"] == "2.0.0" and not i["ota"]["can_rollback"] and "other_elf_sha256" not in i["ota"]
     with pytest.raises(Rejected):
         d.cmd("rollback")
-    # What arrived before is not sent again.
-    assert arrived() >= 8 and d.push(image) < 30 * 4096
-    board.wait(lambda i: i["version"] == "3.0.0" and i["ota"]["confirmed"], 150)
+    assert install(board, image) == len(image.data)
 
 
 def test_raw_image_is_accepted(board):
     r = httpx.post(f"http://{board.dev.host}/api/pet/ota", content=board.image("2.0.0").data, headers={"X-Pet": "1"}, timeout=180)
     assert r.json() == {"ok": True}
     board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
-
-
-def test_app_is_linked_last():
-    """Else a change of the app would move the framework, and updates would be large."""
-    text = (BUILD / "pet-test.map").read_text()
-    text = text[text.index("Linker script and memory map") :]
-    at = {name: int(re.search(rf"^ +0x([0-9a-f]+) +{name}$", text, re.M)[1], 16) for name in ("app_main", "pet_start", "httpd_start")}
-    assert at["app_main"] > max(at["pet_start"], at["httpd_start"])
-    # The app's constants end with room to grow, or more of them would move what ESP-IDF has behind them.
-    assert re.search(r"^ +0x[0-9a-f]{4,12}0000 +\. = ALIGN \(0x10000\)$", text, re.M)
-    image = (BUILD / "pet-test.bin").read_bytes()
-    assert image.index(b"Crash when the app starts") > image.index(b"unknown command")
 
 
 def test_polling_does_not_break_rollback(board):
@@ -269,7 +287,7 @@ def test_power_cut_during_ota(board):
         if done > total // 2:
             board.power_off()
 
-    with pytest.raises(Exception):
+    with pytest.raises(NotFound):
         board.dev.push(image, progress=cut)
     board.power_on()
     i = board.wait()
@@ -555,7 +573,9 @@ def test_settings_are_all_or_nothing_when_flash_is_full(board):
     d = board.dev
     before = d.set_config({"label": "kept"})
     d = Device(d.host, timeout=240)  # emulated flash is slow on a busy PC
+    deadline = time.monotonic() + 400
     while not d.cmd("fill")["done"]:
+        assert time.monotonic() < deadline
         time.sleep(1)
     # The number fits and is written first. The text then does not.
     with pytest.raises(Rejected, match="cannot save"):
@@ -601,6 +621,7 @@ def test_serial(board):
     with SerialDevice(board.serial) as d:
         assert d.info()["id"] == board.dev.info()["id"]
         assert d.set_config({"level": "55", "label": 'a "b" é'})["app"]["label"] == 'a "b" é'
+        assert d.schema() == board.dev.schema()
         assert d.config() == board.dev.config() and d.config()["app"]["level"] == 55
         with pytest.raises(Rejected, match="nope: unknown setting"):
             d.set_config({"nope": 1, "level": 1})
@@ -665,7 +686,11 @@ def test_retained_command_is_ignored(board, mosquitto):
         b.publish(f"pet/{id}/cmd/reboot", "{}", retain=True)
     d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
     board.wait(lambda i: i["mqtt"]["connected"])
-    time.sleep(5)
+    deadline = time.monotonic() + 30
+    while "ignoring retained command" not in board.log:
+        assert time.monotonic() < deadline
+        time.sleep(0.2)
+    time.sleep(2)
     assert board.boots() == 1
 
 
@@ -675,6 +700,11 @@ def test_release_pull(board, mosquitto):
     d.set_config({"mqtt_host": HOST, "mqtt_port": mosquitto.port})
     board.wait(lambda i: i["mqtt"]["connected"])
     image = board.image("2.0.0")
+    with mosquitto.connect() as b:
+        b.subscribe(f"pet/{id}/resp")
+        b.cmd(id, "update", {"url": f"http://{HOST}:{free_port()}/nothing.bin"})  # starts, and fails later
+        reply = json.loads(b.messages.get(timeout=30)[1])
+        assert reply["cmd"] == "update" and not reply["ok"] and "download" in reply["error"]
     with mosquitto.connect() as b, Server(image, "fw.bin", free_port()) as server:
         announce(b, "pet-test", image, f"http://{HOST}:{server.port}/fw.bin")
         b.subscribe(f"pet/{id}/update")
@@ -684,3 +714,36 @@ def test_release_pull(board, mosquitto):
         b.cmd(id, "update")
         i = board.wait(lambda i: i["version"] == "2.0.0" and i["ota"]["confirmed"], 150)
     assert i["ota"]["slot"] == "ota_1"
+
+
+def test_simple_variant(text_board):
+    """With text in the log, whole images only, and no MQTT."""
+    d = text_board.dev
+    i = d.info()
+    assert "mqtt" not in i and "other_elf_sha256" not in i["ota"] and i["state"] == "online"
+    schema = d.schema()
+    assert not [s["key"] for s in schema["settings"] if s["key"].startswith(("mqtt", "ha_", "trace"))]
+    assert "update" not in {c["name"] for c in schema["commands"]}
+
+    decoder = trace.Decoder(lambda build: pytest.fail("needed the ELF file"))
+    decoder.read(d.log)
+    d.cmd("log-all")
+    time.sleep(1)
+    lines = [e.value for e in decoder.read(d.log)]
+    assert "no prefix 5" in lines and any(n.endswith("test: 44 4464 -5 -1099511627776 8000000000000000 6 " + n.split()[-1]) for n in lines), lines
+    with pytest.raises(Rejected) as e:
+        d.trace()
+    assert e.value.status == 404
+
+    with pytest.raises(Rejected, match="whole images"):
+        d._upload(b"junk" * 1000, {"X-Pet-Base": "0" * 64, "X-Pet-Size": "1000000"}, None)
+    assert not d.info()["ota"]["busy"]
+    path = TEXT / "pet-test.bin"
+    builds.archive(path, Image.load(path))  # which it has no use for
+    assert d.push(image := Image.load(path)) == len(image.data)
+    i = text_board.wait(lambda i: i["ota"]["slot"] == "ota_1" and i["ota"]["confirmed"], 150)
+    d.cmd("crash")
+    text_board.wait_boot(3)
+    text_board.wait()
+    lines = trace.log_from_dump((TEXT / "pet-test.elf").read_bytes(), d.coredump())
+    assert lines[-1].value.endswith("running crash")

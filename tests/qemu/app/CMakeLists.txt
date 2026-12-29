@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.16)
 set(PET ${CMAKE_CURRENT_LIST_DIR}/../../../components/esp_pet)
 set(SDKCONFIG_DEFAULTS "${PET}/sdkconfig.pet.defaults;${CMAKE_CURRENT_LIST_DIR}/sdkconfig.defaults")
+# scripts/idf.sh tests/qemu/app -B build/text -DSDKCONFIG=build/text/sdkconfig -DPET_VARIANT=text build
+if(PET_VARIANT)
+    list(APPEND SDKCONFIG_DEFAULTS "${CMAKE_CURRENT_LIST_DIR}/sdkconfig.${PET_VARIANT}")
+endif()
 set(PROJECT_VER "1.0.0")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(pet-test)
