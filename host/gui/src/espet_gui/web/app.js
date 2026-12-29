@@ -322,20 +322,12 @@ function editor(d, value) {
 function settingsTab(body, name, dev) {
   show(body, async () => {
     const [config, schema] = await Promise.all([api('GET', `${dev}/config`), api('GET', `${dev}/schema`)])
-    return settingsForm(config, schema?.settings ?? guess(config), !schema)
+    return settingsForm(config, schema.settings)
   })
 
-  function guess(config) {
-    const type = v => ({ boolean: 'bool', number: 'float' })[typeof v] ?? 'string'
-    return [
-      ...['app', 'framework'].flatMap(group => Object.entries(config[group]).map(([key, v]) => ({ key, group, type: type(v), help: '' }))),
-      ...Object.keys(config.secrets).map(key => ({ key, group: 'framework', type: 'string', secret: true, help: '' })),
-    ]
-  }
-
-  function settingsForm(config, settings, guessed) {
+  function settingsForm(config, settings) {
     const values = { ...config.framework, ...config.app }, out = outcome(), fields = []
-    const reload = async c => { body.replaceChildren(...settingsForm(c, settings, guessed)) }
+    const reload = async c => { body.replaceChildren(...settingsForm(c, settings)) }
     const row = d => {
       const set = config.secrets[d.key]
       const e = editor(d, d.secret ? '' : values[d.key])
@@ -364,14 +356,13 @@ function settingsTab(body, name, dev) {
       await reload(await api('PATCH', `${dev}/config`, changed))
       body.querySelector('[role=status]').say(`Saved ${Object.keys(changed).join(', ')}.`)
     }, group('app', 'App'), group('framework', 'Framework'), out, el('div', { class: 'buttons' }, el('button', { class: 'go' }, 'Save changes')))
-    return [el('section', { class: 'card' },
-      guessed && el('p', { class: 'soft' }, 'This connection does not describe the settings, so only their names and values are shown.'), f)]
+    return [el('section', { class: 'card' }, f)]
   }
 }
 
 // Those with a place elsewhere on the page, or that need a question first.
 const ELSEWHERE = new Set(['info', 'config-get', 'config-set', 'wifi-list', 'wifi-scan', 'wifi-add', 'wifi-forget', 'tasks',
-  'crash-info', 'clear-coredump', 'rollback', 'clear-app', 'factory-reset', 'reboot', 'identify', 'open-setup'])
+  'crash-info', 'clear-coredump', 'schema', 'rollback', 'clear-app', 'factory-reset', 'reboot', 'identify', 'open-setup'])
 
 function commandsTab(body, name, dev) {
   const run = async (command, args, result) => {
@@ -395,18 +386,8 @@ function commandsTab(body, name, dev) {
         args.map(({ a, e }) => field(a.name, e.input, a.help)),
         el('div', { class: 'buttons' }, el('button', { class: 'go' }, 'Run'))), out, result)
   }
-  const any = () => {
-    const out = outcome(), result = el('pre', { hidden: true })
-    const command = text({ required: true }), args = text({ placeholder: '{"value": 4}' })
-    return card('Any command', form(out, () => {
-      let parsed
-      try { parsed = JSON.parse(args.value || '{}') } catch { throw Error('The arguments are not valid JSON.') }
-      return run(command.value, parsed, result)
-    }, field('Command', command), field('Arguments', args, 'As JSON'), el('div', { class: 'buttons' }, el('button', { class: 'go' }, 'Run'))), out, result)
-  }
   show(body, async () => {
-    const commands = (await api('GET', `${dev}/schema`))?.commands
-    if (!commands) return [el('p', { class: 'soft' }, 'This connection does not list the commands of the device.'), any()]
+    const { commands } = await api('GET', `${dev}/schema`)
     const shown = commands.filter(c => !ELSEWHERE.has(c.name))
     return el('div', { class: 'columns' }, shown.map(one))
   })
@@ -538,6 +519,7 @@ function traceTab(body, name, dev) {
     const format = e => ({ value: `${e.name} = ${e.value}`, begin: `▸ ${e.name}`, end: `◂ ${e.name}`, log: e.value })[e.kind] ?? e.name
     result.replaceChildren(card('Recorded',
       el('p', {}, `${r.total} events and ${r.switches} task switches over ${r.seconds.toFixed(2)} s.`),
+      r.problem && el('p', { class: 'notice warn' }, `It ended early: ${r.problem}`),
       r.lost > 0 && el('p', { class: 'notice warn' }, `${r.lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE and CONFIG_PET_LOG_SIZE set the buffer sizes.`),
       el('div', { class: 'buttons' }, action('Save for Perfetto', out, () => download(`jobs/${started.job}/file`)),
         el('span', { class: 'soft' }, 'Open the file at ', el('a', { href: 'https://ui.perfetto.dev', target: '_blank', rel: 'noreferrer' }, 'ui.perfetto.dev'), ' to see everything on a time line.')),
@@ -600,15 +582,26 @@ function setupPage(main) {
     if (d.wifi.password_set) password.placeholder = `empty: the saved password of ${d.wifi.ssid}`
     broker.replaceChildren(d.mqtt.host ? `The device will use the MQTT broker at ${d.mqtt.host}. ` : 'No MQTT broker is saved, so none is set on the device. ', el('a', { href: '#/defaults' }, 'Change'))
   }).catch(e => out.say(e.message, 'bad'))
-  const ports = api('GET', 'ports').catch(() => [])
-  whenFound(async ({ devices }) => {
-    const before = chosen(), options = [
+  let devices = [], ports = [], searched = false, drawn = ''
+  const draw = () => {
+    const options = [
       ...devices.filter(d => d.setup_ap).map(d => [`ap:${d.id}`, `${d.id}, over WiFi`]),
-      ...(await ports).map(p => [`port:${p.port}`, `${p.port}, ${p.name}`]),
+      ...ports.map(p => [`port:${p.port}`, `${p.port}, ${p.name}`]),
     ]
-    targets.replaceChildren(el('legend', {}, 'Device'), ...(options.length
-      ? options.map(([value, label]) => check(label, { value, checked: before.includes(value) })[0])
-      : [el('p', { class: 'soft' }, 'No serial port and no device in setup mode was found. Search again, or join the WiFi network named after the device with a phone.')]))
+    const now = JSON.stringify([options, searched])
+    if (now === drawn) return  // or it would take the focus away
+    drawn = now
+    const before = chosen()
+    targets.replaceChildren(el('legend', {}, 'Device'), ...options.map(([value, label]) => check(label, { value, checked: before.includes(value) })[0]),
+      !searched ? el('p', { class: 'soft' }, 'Looking for devices in setup mode …')
+        : options.length ? '' : el('p', { class: 'soft' }, 'No serial port and no device in setup mode was found. Search again, or join the WiFi network named after the device with a phone.'))
+  }
+  draw()
+  whenFound(found => { devices = found.devices; searched = true; draw() })
+  // Ports take no search, and one appears when a cable is plugged in.
+  poll(3, async over => {
+    try { ports = await api('GET', 'ports') } catch { return }
+    if (!over()) draw()
   })
 }
 

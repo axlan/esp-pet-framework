@@ -1,16 +1,17 @@
 import hashlib
 import json
+import socket
 import time
 from urllib.parse import quote
 
 import httpx
 import pytest
-from fake import FakeDevice
+from fake import FakeDevice, part, record
 from test_cable import Board
 from test_cli import clean, dev  # noqa: F401  (fixtures)
-from test_log import make_elf
+from test_log import FLASH, make_elf
 
-from espet import builds, crash, discover, ops, release, settings, setup, softap
+from espet import builds, crash, discover, ops, release, settings, setup, softap, trace as traces
 from espet.discover import Found
 from espet.errors import EspetError, NotFound, RolledBack
 from espet_gui import server as gui
@@ -49,7 +50,10 @@ def test_page_is_served_and_other_sites_are_kept_out(web):
     for path in ("/", "/app.js", "/style.css"):
         r = web.get(path)
         assert r.status_code == 200 and "default-src 'self'" in r.headers["content-security-policy"]
-    assert web.get("/../server.py").status_code == 404
+    # Directly, as httpx would tidy up the path first.
+    with socket.create_connection((web.base_url.host, web.base_url.port), 5) as s:
+        s.sendall(b"GET /../server.py HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        assert s.makefile("rb").readline().split()[1] == b"404"
     assert web.get("api/nothing").status_code == 404
     assert httpx.get(f"{web.base_url}api/defaults").status_code == 403  # without the header
     assert web.get("api/defaults", headers={"Host": "evil.example:8071"}).status_code == 403
@@ -75,10 +79,12 @@ def test_device(web, dev):  # noqa: F811
     assert r.status_code == 400 and r.json() == {"error": "unknown setting 'bad'", "kind": "Rejected"}
     assert web.patch(f"{at}/config", content=b"[1]").status_code == 400
     assert web.post(f"{at}/cmd/echo", json={"value": "4"}).json() == {"value": 4}
+    elf = make_elf(address=FLASH, memory=b"I (1) a: b\n\0")
+    dev.build = hashlib.sha256(elf).hexdigest()[:16]
+    dev.lines = [FLASH.to_bytes(4, "little")]
     r = web.get(f"{at}/log")
     assert r.json()["kind"] == "NoElf" and r.json()["build"] == dev.build
-    dev.build = hashlib.sha256(make_elf()).hexdigest()[:16]
-    assert web.post("api/elf", params={"build": dev.build}, content=make_elf()).status_code == 200
+    assert web.post("api/elf", params={"build": dev.build}, content=elf).status_code == 200
     pages = [web.get(f"{at}/log").json() for _ in range(2)]
     dev.lines.append("I (2) c: d\n")
     for log in pages:  # each reads on by itself
@@ -120,16 +126,16 @@ def test_mqtt_is_used_where_http_cannot_reach(web, monkeypatch):
     monkeypatch.setattr(ops, "Broker", FakeBroker)
     monkeypatch.setattr(discover, "resolve", missing)
     assert web.get("api/devices/p-000001/info").json() == {"id": "p-000001"}
-    assert web.get("api/devices/p-000001/schema").json() is None
+    web.get("api/devices/p-000001/schema")
     web.patch("api/devices/p-000001/config", json={"level": 1})
-    assert sent == [("p-000001", "info", {}), ("p-000001", "config-set", {"level": 1})]
+    assert sent == [("p-000001", "info", {}), ("p-000001", "schema", {}), ("p-000001", "config-set", {"level": 1})]
 
 
 def test_serial_port(web):
     board = Board()
     at = f"api/devices/{board.url.replace('/', '%2F')}"
     assert web.get(f"{at}/info").json()["id"] == "p-000001"
-    assert web.get(f"{at}/schema").json() is None
+    assert web.get(f"{at}/schema").json() == {"settings": [], "commands": []}
     assert web.patch(f"{at}/config", json={"level": 3}).json()["framework"] == {"level": 3}
     assert "network" in web.get(f"{at}/log").json()["error"]
     board.listener.close()
@@ -155,7 +161,7 @@ def test_crash(web, dev, monkeypatch):  # noqa: F811
 
     for wrong in (b"text", ELF + b"1"):
         assert web.post("api/elf", params={"build": build}, content=wrong).status_code == 400
-    assert web.post("api/elf", content=ELF).status_code != 200
+    assert web.post("api/elf", content=ELF).status_code == 400
     assert builds.find(build) is None
     assert web.post("api/elf", params={"build": build}, content=ELF).status_code == 200
     monkeypatch.setattr(crash, "locate", lambda elf, addresses: [f"{a}: f at x.c:1" for a in addresses])
@@ -168,6 +174,10 @@ def test_update(web, dev, monkeypatch, tmp_path):  # noqa: F811
     assert (up["project"], up["version"], up["chip"]) == ("proj", "2.0", "esp32")
     assert web.post("api/upload", params={"for": up["upload"]}, content=ELF + b"1").status_code == 400
     assert web.post("api/upload", params={"for": up["upload"]}, content=ELF).status_code == 200
+    for _ in range(2):  # neither again, nor in place of the right ELF file
+        assert web.post("api/upload", content=firmware()).json() == up
+    web.post("api/upload", params={"for": up["upload"]}, content=ELF + b"1")
+    assert sorted(p.suffix for p in web.backend.folder.iterdir()) == [".bin", ".elf"]
     seen = []
 
     def ota(self, image, force, progress, status):
@@ -191,6 +201,47 @@ def test_update(web, dev, monkeypatch, tmp_path):  # noqa: F811
     assert j["state"] == "failed" and j["error"]["kind"] == "RolledBack" and "No matching ELF" in j["lines"][0]
     for gone in ({"upload": "../../x"}, {"path": "fw.bin"}, {}):
         assert web.post("api/image", json=gone).status_code == 400
+
+
+def test_old_uploads_make_room(web, monkeypatch):
+    monkeypatch.setattr(gui, "KEEP_UPLOADS", 2)
+    ids = []
+    for n in range(4):
+        elf = ELF + b"%d" % n
+        ids.append(web.post("api/upload", content=firmware(elf)).json()["upload"])
+        assert web.post("api/upload", params={"for": ids[-1]}, content=elf).status_code == 200
+        time.sleep(0.02)
+    assert {p.stem for p in web.backend.folder.iterdir()} == set(ids[2:])
+    assert "Choose the file again" in web.post("api/image", json={"upload": ids[0]}).json()["error"]
+
+
+def test_mistakes_in_requests_are_not_bugs(web, dev):  # noqa: F811
+    good = {"ssid": "a"}, {"host": "", "user": ""}
+    for method, path, body in (
+        ("PUT", "defaults", {}), ("PUT", "defaults", {"wifi": [], "mqtt": {}}), ("PUT", "defaults", {"wifi": good[0], "mqtt": {}}),
+        ("PUT", "defaults", {"wifi": good[0], "mqtt": {**good[1], "port": 70000}}),
+        ("POST", f"devices/{dev.host}/trace", {"seconds": "x"}), ("POST", f"devices/{dev.host}/trace", {"seconds": -1}),
+        ("POST", "setup", {"targets": "p-000001"}), ("POST", "setup", {"targets": [1]}), ("POST", "setup", {"port": 3}),
+        ("POST", "image", {"path": 5}), ("POST", "image", {"upload": ["x"]}),
+    ):  # fmt: skip
+        r = web.request(method, f"api/{path}", json=body)
+        assert r.status_code == 400 and "must be" in r.json()["error"], (path, body)
+    assert web.post(f"api/devices/{dev.host}/trace", content=b'{"seconds": NaN}').status_code == 400
+    for length in (b"x", b"-1", b"1_0"):
+        with socket.create_connection((web.base_url.host, web.base_url.port), 5) as s:
+            s.sendall(b"POST /api/image HTTP/1.1\r\nHost: localhost\r\nX-Espet: 1\r\nContent-Length: " + length + b"\r\n\r\n")
+            assert s.makefile("rb").readline().split()[1] == b"400"
+
+
+def test_a_trace_that_ends_early_is_kept(web, dev, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(ops.Device, "trace", lambda self, cursor: junk.pop(0))
+    monkeypatch.setattr(traces, "sleep", lambda s: None)
+    junk = [part(0, record(5, 0, 1)), b"junk"]
+    reply = web.post(f"api/devices/{dev.host}/trace", json={"seconds": 5})
+    j = job(web, reply)
+    assert j["state"] == "done" and j["file"]
+    r = web.get(f"api/jobs/{j['id']}/result").json()
+    assert "another format" in r["problem"] and r["switches"] == 1
 
 
 def test_a_release_is_withdrawn_when_stopped(monkeypatch, web, tmp_path):

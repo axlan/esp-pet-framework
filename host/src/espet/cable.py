@@ -9,7 +9,6 @@ import time
 
 import serial
 
-from . import builds
 from .device import Device
 from .errors import EspetError, NoAnswer, NotFound, Rejected
 
@@ -23,7 +22,7 @@ def is_port(name: str) -> bool:
 
 
 class SerialDevice(Device):
-    """The same as Device, but for firmware, the core dump and the schema."""
+    """The same as Device, but for firmware, the core dump, the log and traces."""
 
     def __init__(self, port: str, timeout: float = 15, baud: int = 115200):
         self.host, self.timeout = port, timeout
@@ -109,9 +108,10 @@ class SerialDevice(Device):
         return self._call(name, args or {}, timeout or self.timeout)
 
     def info(self, timeout: float | None = None) -> dict:
-        info = self.cmd("info", timeout=timeout)
-        builds.seen(info)
-        return info
+        return self.cmd("info", timeout=timeout)
+
+    def schema(self) -> dict:
+        return self.cmd("schema")
 
     def config(self) -> dict:
         return self.cmd("config-get")

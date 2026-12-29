@@ -24,6 +24,13 @@ def connect(name: str) -> Device:
     return Device(discover.resolve(name).host)
 
 
+def info(dev: Device) -> dict:
+    """The device's status. Also notes its build, so that the files of that are kept."""
+    i = dev.info()
+    builds.seen(i)
+    return i
+
+
 def run_command(
     name: str,
     command: str,
@@ -49,8 +56,6 @@ def run_command(
     with Broker(settings.load().mqtt) as b:
         device = discover.pick(discover.on_broker(b), name)
         result = b.cmd(device.id, command, args)
-    if command == "info":
-        builds.seen(result)
     return result
 
 

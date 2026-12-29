@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import softap
+from . import builds, ops, softap
 from .cable import SerialDevice
 from .device import Device
 from .discover import mdns
 from .errors import EspetError, NotFound
+from .ops import Status
 from .settings import Settings
-
-Status = Callable[[str], None]
 
 
 @dataclass
@@ -33,7 +31,9 @@ def _wait_mqtt(dev: Device, extra: dict, status: Status) -> bool | None:
         return False
 
 
-def _values(cfg: Settings, extra: dict) -> dict:
+def _values(cfg: Settings, extra: dict, info: dict) -> dict:
+    if "mqtt" not in info:
+        return extra  # built with CONFIG_PET_MQTT=n
     return {**(cfg.mqtt.device_settings() if cfg.mqtt.host else {}), **extra}
 
 
@@ -44,10 +44,10 @@ def _need_wifi(cfg: Settings) -> None:
 
 def over_cable(port: str, cfg: Settings, extra: dict, status: Status = lambda _: None) -> Result:
     _need_wifi(cfg)
-    values = _values(cfg, extra)
     status(f"Looking for a device on {port}")
     with SerialDevice(port) as dev:
-        id = dev.info()["id"]
+        info = ops.info(dev)
+        id, values = info["id"], _values(cfg, extra, info)
         if values:
             dev.set_config(values)
         status(f"Connecting {id} to {cfg.wifi.ssid}")
@@ -61,10 +61,11 @@ def over_cable(port: str, cfg: Settings, extra: dict, status: Status = lambda _:
 
 def over_ap(ssid: str, cfg: Settings, extra: dict, ap_password: str = "", status: Status = lambda _: None) -> Result:
     _need_wifi(cfg)
-    values = _values(cfg, extra)
     status(f"Joining {ssid}")
     with softap.joined(ssid, ap_password) as address, Device(address) as dev:
-        id = dev.wait(lambda i: True, 20)["id"]
+        info = dev.wait(lambda i: True, 20)
+        builds.seen(info)
+        id, values = info["id"], _values(cfg, extra, info)
         # Settings first: adding the network can end this connection.
         if values:
             dev.set_config(values)

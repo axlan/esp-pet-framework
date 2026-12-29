@@ -27,10 +27,6 @@ class Found:
     mqtt: bool | None = None  # None: never seen on the broker
     setup_ap: bool = False
 
-    @property
-    def needs_setup(self) -> bool:
-        return not self.host and self.setup_ap
-
     def as_dict(self) -> dict:
         return asdict(self)
 

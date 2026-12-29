@@ -76,6 +76,11 @@ def test_formats_as_c_does(form, args, want):
     assert log.finish(i(at) + args, elf) == want
 
 
+def test_without_the_elf_file():
+    assert log.finish(i(FLASH) + i(1), None) == "<0x3f400000> 01 00 00 00\n" and log.finish(i(FLASH), None) == "<0x3f400000>\n"
+    assert log.finish(i(0) + b"text\n", None) == "text\n"
+
+
 def test_constants_come_from_the_elf_file():
     elf, (form, tag) = firmware(b"%s: %.3s\n", b"wifi")
     assert log.finish(i(form) + b"\xff" + i(tag) + b"\xff" + i(tag), elf) == "wifi: wif\n"
@@ -105,8 +110,9 @@ def test_log_from_core_dump():
     dump = b"IDF header " + make_elf(address=0x3FFB0010, memory=memory)
     events = trace.log_from_dump(elf, dump)
     assert [(e.time, e.task, e.value) for e in events] == [(1.000005, "app", "one"), (1.00001, "main", "two")]
-    with pytest.raises(EspetError, match="no trace"):
-        trace.from_dump(elf, dump)
+    assert trace.from_dump(elf, dump) == events  # built without traces
+    with pytest.raises(EspetError, match="neither"):
+        trace.from_dump(make_elf("other", 0x3FFB0010, 8), dump)
 
 
 def test_missing_log_is_explained(monkeypatch):
@@ -117,11 +123,16 @@ def test_missing_log_is_explained(monkeypatch):
 
 
 def test_log(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
-    code, _, err = run(monkeypatch, capsys, "log", dev.host)
-    assert code == 1 and dev.build in err and "--elf" in err
+    # Finished text needs no ELF file.
+    assert run(monkeypatch, capsys, "log", dev.host) == (0, "I (1) a: b\n", "")
+    assert run(monkeypatch, capsys, "trace", dev.host)[1].endswith("I (1) a: b\n")
+    elf = make_elf(address=FLASH, memory=b"I (1) a: %c\n\0")
+    dev.lines = [i(FLASH) + i(ord("b"))]
+    code, out, err = run(monkeypatch, capsys, "log", dev.host)
+    assert code == 0 and out == "<0x3f400000> 62 00 00 00\n" and dev.build in err and "--elf" in err
     file = tmp_path / "fw.elf"
-    file.write_bytes(make_elf())
-    dev.build = build_id(make_elf())
+    file.write_bytes(elf)
+    dev.build = build_id(elf)
     assert run(monkeypatch, capsys, "log", dev.host, "--elf", str(file))[1] == "I (1) a: b\n"
     builds.keep(file, builds.digest(file), "proj")
     dev.lines.append("I (2) c: d\n")

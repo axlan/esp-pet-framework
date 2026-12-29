@@ -1,7 +1,9 @@
 import hashlib
 import json
 import os
+import random
 import stat
+import subprocess
 import sys
 from contextlib import contextmanager
 
@@ -10,7 +12,7 @@ from fake import FakeDevice
 
 from espet import builds, cli, crash, device, discover, ops, release, settings, setup, softap
 from espet.discover import Found
-from espet.errors import EspetError, NotFound, Rejected, RolledBack
+from espet.errors import EspetError, NotFound, NoAnswer, Rejected, RolledBack
 from espet.image import Image
 
 
@@ -124,40 +126,104 @@ def test_ota_recognizes_a_restart_by_its_boot_id(monkeypatch, last, good):
     assert next(seen, None) is None
 
 
-def test_only_sectors_that_no_slot_has_are_sent():
-    old, older, new = (bytes([n]) * 4096 for n in (1, 2, 3))
-    image = older + old + new + older + b"end"
+class Pushes(device.Device):
+    """Notes what would be uploaded, and refuses the first `refusals` of it."""
 
-    def hashes(slot: bytes) -> bytes:
-        return b"".join(hashlib.md5(slot[i : i + 4096]).digest()[:8] for i in range(0, len(slot), 4096))
+    def __init__(self, info, *refusals):
+        super().__init__("x")
+        self.sent, self.refusals = [], list(refusals)
+        self.info = lambda timeout=None: info
 
-    running, other = old * 5, older * 5
-    def where(*sectors: int) -> bytes:
-        return b"".join(n.to_bytes(2, "little") for n in sectors)
-
-    running, other = old * 5, older * 5
-    sent = device.changed_sectors(image, hashes(running) + hashes(other))
-    assert sent == where(device.KEEP, 4, device.DATA, device.KEEP, device.DATA) + new + b"end".ljust(4096, b"\xff")
-    padded = image.ljust(5 * 4096, b"\xff")
-    assert device.changed_sectors(image, hashes(running) + hashes(padded)) == where(*[device.KEEP] * 5)
-    # What moved is copied from where the running slot has it.
-    running = bytes(4096) + new + old * 3
-    assert device.changed_sectors(image, hashes(running) + hashes(other))[:6] == where(device.KEEP, 4, 1)
+    def _request(self, method, path, **kw):
+        assert (method, path) == ("POST", "ota")
+        self.sent.append((b"".join(kw["content"]), kw["headers"]))
+        assert kw["headers"]["Content-Length"] == str(len(self.sent[-1][0]))
+        if self.refusals:
+            raise self.refusals.pop(0)
 
 
-def test_ota_sends_a_whole_image_to_firmware_that_takes_nothing_else(monkeypatch):
-    sent = []
+def noise(seed: int, size: int = 60_000) -> bytes:
+    return random.Random(seed).randbytes(size)
 
-    def request(method, path, **kw):
-        if method == "GET":
-            raise Rejected("not found", 404)
-        sent.append((b"".join(kw["content"]), kw["headers"]))
 
-    d = device.Device("x")
-    monkeypatch.setattr(d, "_request", request)
-    image = type("I", (), {"data": b"image" * 2000, "sha256": "ab"})
-    assert d.push(image) == 10000
-    assert sent[0][0] == image.data and "X-Pet-Size" not in sent[0][1] and sent[0][1]["Content-Length"] == "10000"
+@pytest.fixture
+def update(tmp_path):
+    """The info of a device whose other slot has an archived image, that image, and the next one."""
+    (tmp_path / "old.bin").write_bytes(app_image(b"old", more=noise(1)))
+    (tmp_path / "new.bin").write_bytes(app_image(b"new", more=noise(1)[:30_000] + b"other" + noise(1)[30_005:] + noise(2, 5000)))
+    old, new = Image.load(tmp_path / "old.bin"), Image.load(tmp_path / "new.bin")
+    assert builds.archive(tmp_path / "old.bin", old) is None  # without its ELF file, which this does not need
+    return {"ota": {"elf_sha256": "1" * 64, "other_elf_sha256": old.elf_sha256}}, old, new
+
+
+def test_an_update_has_only_the_sectors_that_the_slot_lacks(update):
+    info, old, new = update
+    d, said = Pushes(info), []
+    size = d.push(new, status=said.append)
+    (data, headers), = d.sent
+    assert (headers["X-Pet-Base"], headers["X-Pet-Size"]) == (old.elf_sha256, str(len(new.data))) and headers["X-Pet-Sha256"] == new.sha256
+    count = -(-len(new.data) // 4096)
+    bits, sectors = int.from_bytes(data[:2], "little"), data[2:]
+    sent = [n for n in range(count) if bits >> n & 1]
+    assert count == 16 and sent == [0, 7, 14, 15] and size == len(data) == 2 + 4 * 4096 and "16 of 63 KB" in said[0]
+    slot = bytearray(old.data.ljust(count * 4096, b"\xff"))
+    for k, n in enumerate(sent):
+        slot[n * 4096 : n * 4096 + 4096] = sectors[k * 4096 : k * 4096 + 4096]
+    assert slot[: len(new.data)] == new.data
+    # The same build once more, and one that is smaller.
+    assert device.changed_sectors(new.data, new.data) == b"\1\0" + new.data[:4096]
+    assert device.changed_sectors(new.data, new.data[:5000]) == b"\3" + new.data[:5000].ljust(8192, b"\xff")
+
+
+def test_an_update_whose_answer_got_lost_still_counts(update):
+    info, old, new = update
+    before = {"chip": new.chip, "version": "1", "boot_id": "a", "ota": {"slot": "ota_0", "confirmed": True}}
+    after = {"chip": new.chip, "version": "2", "boot_id": "b", "ota": {"slot": "ota_1", "confirmed": True}}
+
+    class Loses(device.Device):
+        def __init__(self, *infos):
+            super().__init__("192.0.2.1")
+            self.infos = list(infos)
+
+        def info(self, timeout=None):
+            return self.infos.pop(0) if len(self.infos) > 1 else self.infos[0]
+
+        def push(self, *_):
+            raise NoAnswer("timed out")
+
+    assert Loses(before, after).ota(new) == after
+    for now in (before, before | {"boot_id": "b"}):  # not restarted, or restarted during the upload
+        with pytest.raises(NoAnswer, match="timed out"):
+            Loses(before, now).ota(new)
+
+
+def test_the_whole_image_is_sent_where_that_does_not_work(update, tmp_path):
+    info, old, new = update
+
+    def whole(d):
+        said = []
+        assert d.push(new, status=said.append) == len(new.data)
+        assert d.sent[-1][0] == new.data and "X-Pet-Base" not in d.sent[-1][1]
+        return len(d.sent), " ".join(said)
+
+    assert whole(Pushes({"ota": {"elf_sha256": old.elf_sha256}})) == (1, "")  # CONFIG_PET_OTA_SECTORS=n, or an empty slot
+    assert whole(Pushes({"ota": {"other_elf_sha256": "0" * 64}})) == (1, "")  # not archived here
+    times, said = whole(Pushes(info, Rejected("image is damaged", 400)))
+    assert times == 2 and "image is damaged" in said
+    with pytest.raises(Rejected, match="busy"):
+        Pushes(info, Rejected("busy", 409)).push(new)
+    assert builds.find_image(old.elf_sha256[:16]).data == old.data
+    (tmp_path / "builds" / "proj" / f"{old.elf_sha256[:16]}.bin").write_bytes(b"cut")
+    assert builds.find_image(old.elf_sha256) is None and whole(Pushes(info)) == (1, "")
+
+
+def test_a_chip_that_only_the_device_knows_is_left_to_it(monkeypatch):
+    d = Pushes(_boot("a", "ota_0"))
+    monkeypatch.setattr(d, "push", lambda *a: (_ for _ in ()).throw(Rejected("image is for another chip")))
+    with pytest.raises(EspetError, match="image is for esp32s3, the device is esp32"):
+        d.ota(type("I", (), {"chip": "esp32s3"}))
+    with pytest.raises(Rejected):
+        d.ota(type("I", (), {"chip": "chip 99"}))
 
 
 def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):
@@ -183,7 +249,6 @@ def test_merge_and_pick():
     ])  # fmt: skip
     assert [d.id for d in a] == ["p-000001", "p-000002", "p-000003"]
     assert (a[0].state, a[0].version, a[0].mqtt) == ("online", "2", False)
-    assert [d.needs_setup for d in a] == [False, False, True]
     assert discover.pick(a, "02").id == "p-000002"
     with pytest.raises(EspetError, match="several"):
         discover.pick(a, "p-")
@@ -235,7 +300,12 @@ def test_setup_over_access_point(monkeypatch, dev):
 
     def nmcli(*args, timeout=45):
         log.append(args)
-        return "802-11-wireless:home-uuid\n" if "--active" in args else ""
+        if "--active" in args:
+            return "802-11-wireless:home-uuid\n"
+        if args[-2:] == ("con", "show"):
+            new = f"new-uuid:{dev.id} 1\n" if any("connect" in a for a in log) else ""
+            return f"saved-uuid:{dev.id}\nhome-uuid:Home\n{new}"
+        return ""
 
     monkeypatch.setattr(softap, "available", lambda: True)
     monkeypatch.setattr(softap, "_nmcli", nmcli)
@@ -248,8 +318,24 @@ def test_setup_over_access_point(monkeypatch, dev):
     with pytest.raises(EspetError):
         setup.over_ap(dev.id, cfg, {"name": "x"})
     assert ("dev", "wifi", "connect", dev.id) in log
-    assert log[-2:] == [("con", "delete", "id", dev.id), ("con", "up", "uuid", "home-uuid")]
+    assert [a for a in log if "show" not in a][1:] == [("con", "delete", "uuid", "new-uuid"), ("con", "up", "uuid", "home-uuid")]
     assert dev.config["framework"]["name"] == "x"
+
+
+def test_setup_of_firmware_without_mqtt(monkeypatch, dev):
+    @contextmanager
+    def join(ssid, password):
+        yield dev.host
+
+    dev.has_mqtt = False
+    cmd = device.Device.cmd
+    monkeypatch.setattr(device.Device, "cmd", lambda self, name, args=None: {} if name == "wifi-add" else cmd(self, name, args))
+    monkeypatch.setattr(softap, "joined", join)
+    monkeypatch.setattr(setup, "mdns", lambda s, want: [Found(want, host=dev.host)])
+    cfg = settings.Settings()
+    cfg.wifi.ssid, cfg.mqtt.host = "net", "broker"
+    assert setup.over_ap(dev.id, cfg, {"name": "x"}).mqtt is None
+    assert [b for m, _, b in dev.requests if m == "PATCH"] == [{"name": "x"}]
 
 
 def test_scan_reads_escaped_names(monkeypatch):
@@ -290,12 +376,13 @@ def test_builds_are_archived_only_with_their_own_elf(monkeypatch, tmp_path):
     assert builds.find(ids[0]) is None  # the oldest made room
     assert builds.find(ids[2]) == kept == builds.find(ids[2][:9])
     assert builds.find("*") is None and builds.find("../../../x") is None
+    assert not list((tmp_path / "builds" / "proj").glob(f"{ids[0]}.*"))  # its image went too
     assert builds.archive(tmp_path / "fw.bin", Image(b"", "proj", "1", "esp32", "0" * 64, "")) is None
     assert builds.archive(tmp_path / "other.bin", image) is None
 
 
-def app_image(elf: bytes, project: bytes = b"proj") -> bytes:
-    b = bytearray(400)
+def app_image(elf: bytes, project: bytes = b"proj", more: bytes = b"") -> bytes:
+    b = bytearray(400) + more
     b[0], b[23], b[32:36] = 0xE9, 1, b"\x32\x54\xcd\xab"
     b[80 : 80 + len(project)] = project
     b[32 + 144 : 32 + 176] = hashlib.sha256(elf).digest()
@@ -381,6 +468,32 @@ def test_crash(monkeypatch, capsys, dev, tmp_path):
     code, _, err = run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))
     assert code == 1 and "not the firmware in question" in err
     assert run(monkeypatch, capsys, "crash", dev.host, "--clear")[0] == 0 and dev.crash is None
+
+
+def test_crash_tools_from_docker(monkeypatch, tmp_path):
+    seen = []
+
+    def ends(code, stderr):
+        def run(command, **kw):
+            seen.append(command)
+            assert kw["timeout"] > crash.TIMEOUT
+            return subprocess.CompletedProcess(command, code, "", stderr)
+
+        monkeypatch.setattr(crash.subprocess, "run", run)
+
+    monkeypatch.setattr(crash.shutil, "which", lambda tool: "docker" if tool == "docker" else None)
+    elf = tmp_path / "x.elf"
+    elf.write_bytes(bytes(20))
+    for code, stderr, say in ((125, "docker: Error response from daemon: No such image: x", "docker pull espressif/idf"), (124, "", "did not finish"), (1, "oh", "failed:\noh")):
+        ends(code, stderr)
+        with pytest.raises(EspetError, match=say):
+            crash.locate(elf, ["0x1"])
+    assert "--pull never" in " ".join(seen[0])  # it is several GB
+
+
+def test_reading_an_image_loads_no_network_libraries():
+    code = "import sys, espet.image, espet; espet.Image; assert not {'httpx', 'zeroconf', 'serial'} & set(sys.modules); espet.Device, espet.find; from espet import trace, Broker"
+    subprocess.run([sys.executable, "-c", code], check=True)
 
 
 def test_gui_is_optional(monkeypatch, capsys):

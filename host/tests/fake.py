@@ -35,7 +35,8 @@ class FakeDevice:
         self.crash = None
         self.build = "0123456789abcdef"
         self.boot = 1
-        self.lines = ["I (1) a: b\n"]
+        self.lines = ["I (1) a: b\n"]  # or bytes, for a line that the ELF file has to finish
+        self.has_mqtt = True
         fake = self
 
         class H(http.server.BaseHTTPRequestHandler):
@@ -70,12 +71,13 @@ class FakeDevice:
     def answer(self, method, path, body):
         if path == "info":
             configured = bool(self.config["framework"]["mqtt_host"])
+            mqtt = {"mqtt": {"configured": configured, "connected": configured and self.mqtt_works}} if self.has_mqtt else {}
             return 200, {
                 "id": self.id, "project": self.project, "version": "1.0", "state": "online", "uptime_s": 99, "build_id": self.build,
-                "mqtt": {"configured": configured, "connected": configured and self.mqtt_works},
+                **mqtt,
             }  # fmt: skip
         if path.startswith("log"):
-            data = b"".join(record(3, 0, 1000, bytes(4) + t.encode()) for t in self.lines)
+            data = b"".join(record(3, 0, 1000, t if isinstance(t, bytes) else bytes(4) + t.encode()) for t in self.lines)
             boot, _, at = path.partition("after=")[2].partition("-")
             at = int(at) if boot == f"{self.boot:08x}" else 0
             return 200, part(at, data[at:], boot=self.boot, build=self.build)

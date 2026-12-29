@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import struct
 import socket
 import time
 from collections.abc import Callable, Iterator
@@ -12,33 +10,23 @@ import httpx
 
 from . import builds
 from .errors import EspetError, NoAnswer, NotFound, Rejected, RolledBack
-from .image import Image
+from .image import CHIPS, Image
 
 
 SECTOR = 4096
-# Where the device finds a sector: in place, or in the upload. Any other number is a sector of the running slot.
-KEEP, DATA = 0xFFFE, 0xFFFF
 
 
-def changed_sectors(data: bytes, hashes: bytes) -> bytes:
-    """An update for a device whose two slots have these hashes: two bytes per sector, then those it lacks."""
-    count = -(-len(data) // SECTOR)
-    size = len(hashes) // 2 // count
-    running, other = ([slot[i : i + size] for i in range(0, len(slot), size)] for slot in (hashes[: count * size], hashes[count * size :]))
-    # A larger app moves what is behind it, so look in all of the running slot.
-    found = {digest: n for n, digest in enumerate(running)}
-    where, missing = [], []
-    for n in range(count):
-        sector = data[n * SECTOR :][:SECTOR].ljust(SECTOR, b"\xff")
-        digest = hashlib.md5(sector, usedforsecurity=False).digest()[:size]
-        if other[n] == digest:
-            where.append(KEEP)
-        elif digest in found:
-            where.append(found[digest])
-        else:
-            where.append(DATA)
-            missing.append(sector)
-    return struct.pack(f"<{count}H", *where) + b"".join(missing)
+def changed_sectors(old: bytes, new: bytes) -> bytes:
+    """An update for a slot that holds `old`: a bit for each sector of the new image, then those with a 1."""
+
+    def sectors(data: bytes) -> list[bytes]:
+        return [data[i : i + SECTOR].ljust(SECTOR, b"\xff") for i in range(0, len(data), SECTOR)]
+
+    before, after = sectors(old), sectors(new)
+    # The first one is always sent, as it says which build this is.
+    send = [n for n, s in enumerate(after) if n == 0 or n >= len(before) or s != before[n]]
+    bits = sum(1 << n for n in send)
+    return bits.to_bytes(-(-len(after) // 8), "little") + b"".join(after[n] for n in send)
 
 
 class Device:
@@ -74,9 +62,7 @@ class Device:
         raise Rejected(message, r.status_code)
 
     def info(self, timeout: float | None = None) -> dict:
-        info = self._request("GET", "info", **({"timeout": timeout} if timeout else {})).json()
-        builds.seen(info)
-        return info
+        return self._request("GET", "info", **({"timeout": timeout} if timeout else {})).json()
 
     def schema(self) -> dict:
         return self._request("GET", "schema").json()
@@ -123,31 +109,38 @@ class Device:
         force: bool = False,
         progress: Callable[[int, int], None] | None = None,
         status: Callable[[str], None] = lambda _: None,
+        info: dict | None = None,
     ) -> int:
-        """Sends the sectors that the device has in neither slot, and returns their size in bytes."""
-        headers = {"X-Pet-Sha256": image.sha256, "X-Pet-Force": "1" if force else "0"}
-        try:
-            count = -(-len(image.data) // SECTOR)
-            hashes = self._request("GET", "ota/hashes", params={"count": count}, timeout=60).content
-        except Rejected as e:
-            if e.status != 404:
-                raise
-            data = image.data  # firmware without CONFIG_PET_OTA_CHANGED takes whole images only
-        else:
-            data = changed_sectors(image.data, hashes)
-            headers["X-Pet-Size"] = str(len(image.data))
-            status(f"Sending {len(data) // 1024} of {len(image.data) // 1024} KB. The device has the rest.")
+        """Sends an image. Only what is not in its slot yet, if this PC has the image of what is there.
+        Returns the bytes sent.
 
+        `info` is the device's, if it was just asked for."""
+        headers = {"X-Pet-Sha256": image.sha256, "X-Pet-Force": "1" if force else "0"}
+        whole = len(image.data)
+        base = str((info or self.info()).get("ota", {}).get("other_elf_sha256", ""))
+        if base and (old := builds.find_image(base)):
+            data = changed_sectors(old.data, image.data)
+            status(f"Sending {len(data) // 1024} of {whole // 1024} KB. The device has the rest.")
+            try:
+                self._upload(data, headers | {"X-Pet-Base": base, "X-Pet-Size": str(whole)}, progress)
+                return len(data)
+            except Rejected as e:
+                if e.status == 409:
+                    raise  # busy
+                status(f"That did not work: {e}. Sending the whole image.")
+        self._upload(image.data, headers, progress)
+        return whole
+
+    def _upload(self, data: bytes, headers: dict, progress: Callable[[int, int], None] | None) -> None:
         def body() -> Iterator[bytes]:
             for i in range(0, len(data), 4096):
                 yield data[i : i + 4096]
                 if progress:
                     progress(min(i + 4096, len(data)), len(data))
 
-        headers["Content-Length"] = str(len(data))
-        # The device may have a whole slot to copy before it answers.
-        self._request("POST", "ota", content=body(), headers=headers, timeout=180)
-        return len(data)
+        # The device checks the whole image before it answers, which takes a second or so.
+        timeout = httpx.Timeout(180, read=60)
+        self._request("POST", "ota", content=body(), headers=headers | {"Content-Length": str(len(data))}, timeout=timeout)
 
     def ota(
         self,
@@ -159,10 +152,18 @@ class Device:
     ) -> dict:
         """Installs an image and waits for the device to confirm or reject it."""
         before = self.info()
-        # Checked here as well, for a clear message before a long upload.
-        if image.chip != before["chip"]:
+        builds.seen(before)
+        # Checked here as well, for a clear message before a long upload. The device
+        # knows best about chips that are newer than this list.
+        if image.chip in CHIPS.values() and image.chip != before["chip"]:
             raise EspetError(f"image is for {image.chip}, the device is {before['chip']}")
-        self.push(image, force, progress, status)
+        try:
+            self.push(image, force, progress, status, before)
+        except NoAnswer:
+            # The device restarts right after its answer, which bad WiFi can lose.
+            now = self.wait(lambda _: True, 30)
+            if now.get("boot_id") == before.get("boot_id") or now["ota"]["slot"] == before["ota"]["slot"]:
+                raise
         status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
         seen_new = False
 
@@ -178,6 +179,7 @@ class Device:
             return info["ota"]["confirmed"]
 
         info = self.wait(settled, timeout)
+        builds.seen(info)
         if info["ota"]["slot"] == before["ota"]["slot"]:
             raise RolledBack(f"the new firmware failed, and the device went back to {info['version']}")
         return info

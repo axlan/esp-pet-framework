@@ -45,6 +45,8 @@ class Board:
         if name == "info":
             wifi = {"connected": self.online, "ip": "10.0.0.9" if self.online else ""}
             return {"ok": True, "result": {"id": "p-000001", "wifi": wifi, "mqtt": {"connected": self.online}}}
+        if name == "schema":
+            return {"ok": True, "result": {"settings": [], "commands": []}}
         if name == "config-set":
             self.config.update(args)
         elif name == "wifi-add":
@@ -67,7 +69,8 @@ def test_commands(board):
         assert d.set_config({"name": "caf\u00e9", "level": None})["framework"]["level"] is None
         with pytest.raises(Rejected, match="unknown command"):
             d.cmd("nope")
-        for refused in (d.schema, d.coredump, lambda: d.cmd("x", {"a": "x" * 2100})):
+        assert d.schema() == {"settings": [], "commands": []}
+        for refused in (d.coredump, lambda: d.cmd("x", {"a": "x" * 2100})):
             with pytest.raises(EspetError):
                 refused()
 

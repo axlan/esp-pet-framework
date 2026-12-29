@@ -71,6 +71,10 @@ def run_command(name: str, command: str, args: dict[str, str], via: str = "auto"
     return ops.run_command(name, command, args, via, note)
 
 
+def read_schema(name: str, via: str = "auto") -> dict:
+    return ops.run_command(name, "schema", {}, via, note, direct=lambda d: d.schema())
+
+
 def simple(name: str, command: str, done: str, args: dict[str, str] | None = None) -> None:
     result = run_command(name, command, args or {})
     emit({"ok": True, "result": result}, done)
@@ -194,7 +198,7 @@ def info(
     """Show a device's status."""
     dev = connect(device)
     if not tasks:
-        i = dev.info()
+        i = ops.info(dev)
         flat = [[k, str(v)] for k, v in i.items() if not isinstance(v, dict)]
         flat += [[f"{k}.{k2}", str(v2)] for k, v in i.items() if isinstance(v, dict) for k2, v2 in v.items()]
         emit(i, table(flat))
@@ -238,7 +242,7 @@ def config_reset(device: DeviceArg, keys: Annotated[list[str], typer.Argument()]
 @config_app.command("schema")
 def config_schema(device: DeviceArg) -> None:
     """Describe every setting."""
-    s = connect(device).schema()["settings"]
+    s = read_schema(device)["settings"]
     emit(s, table([["KEY", "TYPE", "DEFAULT", "HELP"]] + [[d["key"], d["type"], json.dumps(d.get("default", "-")), d["help"]] for d in s]))
 
 
@@ -253,7 +257,7 @@ def cmd(
     if via not in ("auto", "http", "mqtt"):
         raise EspetError("--via must be auto, http or mqtt")
     if not command:
-        commands = connect(device).schema()["commands"]
+        commands = read_schema(device, via)["commands"]
         rows = [["COMMAND", "ARGUMENTS", "HELP"]]
         for c in commands:
             names = [f"{a['name']}={a['type']}" for a in c["args"]]
@@ -265,7 +269,7 @@ def cmd(
 
 
 def load_image(path: Path) -> Image:
-    """An image that is about to be installed. Keeps its ELF file for `espet crash`."""
+    """An image that is about to be installed. Keeps it for the next update, and its ELF file for `espet crash`."""
     image = Image.load(path)
     if not builds.archive(path, image):
         note(f"note: no matching {path.with_suffix('.elf').name} next to the image, so `espet crash` will need --elf")
@@ -361,8 +365,8 @@ def log(
 ) -> None:
     """Show the last lines a device logged.
 
-    This needs the ELF file of the firmware, which has the text. The setting
-    `log_esp` selects how much is kept.
+    Unless built with CONFIG_PET_LOG_DEFERRED=n, this needs the ELF file of the
+    firmware, which has the text. The setting `log_esp` selects how much is kept.
     """
     if is_port(device):
         raise EspetError("over a cable, use a serial monitor")
@@ -374,7 +378,7 @@ def log(
         lines = traces.log_from_dump(file.read_bytes(), dev.coredump())
         emit(log_json(lines), traces.text(lines).rstrip("\n"))
         return
-    decoder = traces.Decoder(elf_finder(elf))
+    decoder = traces.Decoder(elf_finder(elf, required=False))
     lines = traces.read_log(decoder, dev)
     if not follow:
         emit(log_json(lines), traces.text(lines).rstrip("\n"))
@@ -409,8 +413,14 @@ def log_json(lines: list[traces.Event]) -> list[dict]:
     return [{"time": e.time, "task": e.task, "text": e.value} for e in lines]
 
 
-def elf_finder(given: Path | None) -> Callable[[str], Elf]:
-    return lambda build: Elf(firmware_elf(build, given, required=True).read_bytes())
+def elf_finder(given: Path | None, required: bool = True) -> Callable[[str], Elf | None]:
+    def find(build: str) -> Elf | None:
+        if path := firmware_elf(build, given, required):
+            return Elf(path.read_bytes())
+        note(f"note: no ELF file of build {build} is archived here, so this is only raw data. Use --elf, or run this in the folder of the project")
+        return None
+
+    return find
 
 
 @app.command()
@@ -431,6 +441,7 @@ def trace(
         raise EspetError("--seconds cannot be combined with --crash")
     dev = connect(device)
     events: list[traces.Event] = []
+    failed: EspetError | None = None
 
     def show(new: list[traces.Event]) -> None:
         events.extend(new)
@@ -447,10 +458,14 @@ def trace(
     else:
         lost = 0
         try:
-            for new, lost in traces.follow(dev, elf_finder(elf), seconds):
+            for new, lost in traces.follow(dev, elf_finder(elf), seconds, status=note):
                 show(new)
         except KeyboardInterrupt:
             pass
+        except EspetError as e:
+            if not events:
+                raise
+            failed = e  # what there is so far is still worth having
         if lost:
             note(f"note: {lost} bytes were overwritten before they could be read. CONFIG_PET_TRACE_SIZE and CONFIG_PET_LOG_SIZE set the buffer sizes")
     switches = sum(e.kind == "switch" for e in events)
@@ -460,6 +475,8 @@ def trace(
         emit({"path": str(output), "events": len(events), "seconds": span}, f"Wrote {len(events)} events over {span:.2f} s to {output}. Open it at https://ui.perfetto.dev")
     elif switches:
         note(f"{switches} task switches are not shown. Use --output to see them")
+    if failed:
+        raise failed
 
 
 @app.command()

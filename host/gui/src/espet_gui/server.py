@@ -5,6 +5,7 @@ It answers this PC only, unless given another address. Requests that take long r
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import ipaddress
 import json
@@ -27,7 +28,7 @@ from espet.broker import Broker
 from espet.cable import SerialDevice, is_port
 from espet.device import Device
 from espet.elf import Elf
-from espet.errors import EspetError, NoAnswer, NoElf, NotFound, Rejected
+from espet.errors import EspetError, NoElf, NotFound, Rejected
 from espet.image import Image
 from serial.tools import list_ports
 
@@ -35,6 +36,7 @@ WEB = Path(__file__).parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 256 * 1024 * 1024  # ELF files with debug information are large
 KEEP_JOBS = 20
+KEEP_UPLOADS = 5
 SHOWN_EVENTS = 2000
 
 
@@ -85,6 +87,34 @@ def describe(e: Exception) -> dict:
 def plain(name: str) -> str:
     """A name that is safe in a path, a URL and a header."""
     return re.sub(r"[^\w.-]+", "_", name, flags=re.ASCII).strip(".") or "file"
+
+
+# Checked parts of a request, whose absence or type is the page's mistake and not a bug here.
+
+
+def text(body: dict, key: str, required: bool = False) -> str:
+    value = body.get(key)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise EspetError(f"{key} must be text")
+    return value
+
+
+def number(body: dict, key: str, most: int) -> float:
+    try:
+        value = float(body.get(key) or 0)
+    except (TypeError, ValueError):
+        value = -1
+    if not 0 <= value <= most:  # nor NaN
+        raise EspetError(f"{key} must be a number from 0 to {most}")
+    return value
+
+
+def group(body: dict, key: str) -> dict:
+    if not isinstance(body.get(key), dict):
+        raise EspetError(f"{key} must be an object")
+    return body[key]
 
 
 def elf_of(build: str) -> Path:
@@ -170,7 +200,9 @@ class Backend:
         return [{"port": p.device, "name": p.description} for p in list_ports.comports() if p.vid is not None]
 
     def info(self, q: dict, name: str) -> dict:
-        return self._ask(name, "info", direct=lambda d: d.info())
+        i = self._ask(name, "info", direct=lambda d: d.info())
+        builds.seen(i)
+        return i
 
     def config(self, q: dict, name: str) -> dict:
         return self._ask(name, "config-get", direct=lambda d: d.config())
@@ -178,17 +210,8 @@ class Backend:
     def set_config(self, body: dict, name: str) -> dict:
         return self._ask(name, "config-set", body, lambda d: d.set_config(body))
 
-    def schema(self, q: dict, name: str) -> dict | None:
-        """None if the device can only be reached by a way that has no schema."""
-        if is_port(name):
-            return None
-        try:
-            with self.connect(name) as dev:
-                return dev.schema()
-        except NoAnswer:
-            raise
-        except NotFound:
-            return None
+    def schema(self, q: dict, name: str) -> dict:
+        return self._ask(name, "schema", direct=lambda d: d.schema())
 
     def cmd(self, body: dict, name: str, command: str) -> dict:
         return self._ask(name, command, body)
@@ -253,7 +276,7 @@ class Backend:
     def add_elf(self, data: bytes, q: dict) -> dict:
         """Archives the ELF file of `build`, which came to the device some other way."""
         Elf(data)  # or it is something else
-        build = q["build"]
+        build = text(q, "build", required=True)
         path = self.folder / f"{uuid.uuid4().hex}.elf"
         path.write_bytes(data)
         try:
@@ -267,18 +290,23 @@ class Backend:
     # --------------------------------------------------------------- traces
 
     def trace(self, body: dict, name: str) -> dict:
-        seconds, crash = min(float(body.get("seconds") or 0), 600), bool(body.get("crash"))
+        seconds, crash = number(body, "seconds", 600), bool(body.get("crash"))
 
         def work(job: Job) -> dict:
-            lost = 0
+            lost, problem = 0, ""
             with self.connect(name) as dev:
                 if crash:
                     elf = elf_of(dev.cmd("crash-info")["build_id"])
                     events = traces.from_dump(elf.read_bytes(), dev.coredump())
                 else:
                     events = []
-                    for new, lost in traces.follow(dev, load_elf, seconds, job.stop.is_set):
-                        events += new
+                    try:
+                        for new, lost in traces.follow(dev, load_elf, seconds, job.stop.is_set, job.note):
+                            events += new
+                    except EspetError as e:
+                        if not events or isinstance(e, NoElf):
+                            raise
+                        problem = str(e)  # what there is so far is still worth having
             path = self.folder / f"{job.id}.json"
             traces.save(events, path)
             job.file = f"{plain(name)}-trace.json", path.read_bytes()
@@ -290,6 +318,7 @@ class Backend:
                 "switches": len(events) - len(shown),
                 "seconds": events[-1].time - events[0].time if events else 0,
                 "lost": lost,
+                "problem": problem,
             }
 
         return self._start(f"Trace of {name}", work, stoppable=not crash)
@@ -300,27 +329,33 @@ class Backend:
         """An image, or its ELF file if `for` is the image's ID."""
         if image := q.get("for"):
             path = self._image({"upload": image}).with_suffix(".elf")
-            path.write_bytes(data)
-            if builds.digest(path) != Image.load(path.with_suffix(".bin")).elf_sha256:
-                path.unlink()
+            if hashlib.sha256(data).hexdigest() != Image.load(path.with_suffix(".bin")).elf_sha256:
                 raise EspetError("the ELF file belongs to another build than the image")
+            path.write_bytes(data)
             return {}
-        id = uuid.uuid4().hex
+        id = hashlib.sha256(data).hexdigest()[:32]  # so that choosing a file again does not store it again
         path = self.folder / f"{id}.bin"
         path.write_bytes(data)
         try:
-            return {"upload": id, **self.image({"upload": id})}
+            found = {"upload": id, **self.image({"upload": id})}
         except EspetError:
             path.unlink()
             raise
+        for old in sorted(self.folder.glob("*.bin"), key=lambda p: p.stat().st_mtime, reverse=True)[KEEP_UPLOADS:]:
+            for p in (old, old.with_suffix(".elf")):
+                p.unlink(missing_ok=True)
+        return found
 
     def _image(self, body: dict) -> Path:
-        if id := body.get("upload"):
+        if id := text(body, "upload"):
             path = self.folder / f"{id}.bin"
             if not re.fullmatch(r"[0-9a-f]{32}", id) or not path.exists():
                 raise EspetError("the uploaded image is gone. Choose the file again")
             return path
-        path = Path(body.get("path") or "").expanduser()
+        try:
+            path = Path(text(body, "path")).expanduser()
+        except RuntimeError:
+            path = Path()  # no such user
         if not path.is_absolute() or not path.is_file():
             raise EspetError("give the full path of a .bin file on this PC")
         return path
@@ -367,7 +402,7 @@ class Backend:
         return results
 
     def release(self, body: dict) -> dict:
-        url = body.get("url")
+        url, host, port = text(body, "url"), text(body, "host"), int(number(body, "port", 65535))
 
         def work(job: Job) -> None:
             image, cfg = self._load(body, job), settings.load()
@@ -377,9 +412,8 @@ class Backend:
                     job.note(f"Announced {image.project} {image.version}")
                     return
                 name = plain(f"{image.project}-{image.version}.bin")
-                with rel.Server(image, name, int(body.get("port") or 0), job.note) as server:
-                    host = body.get("host") or rel.local_address(cfg.mqtt.host)
-                    address = f"http://{host}:{server.port}{server.path}"
+                with rel.Server(image, name, port, job.note) as server:
+                    address = f"http://{host or rel.local_address(cfg.mqtt.host)}:{server.port}{server.path}"
                     try:
                         rel.announce(b, image.project, image, address)
                         job.note(f"Announced {image.project} {image.version} at {address}")
@@ -401,13 +435,15 @@ class Backend:
 
     def setup(self, body: dict) -> dict:
         cfg = settings.load()
-        ssid, password = body.get("ssid"), body.get("password")
+        ssid, password = text(body, "ssid"), text(body, "password")
         if ssid and ssid != cfg.wifi.ssid:
             cfg.wifi.ssid, cfg.wifi.password = ssid, ""  # the saved one belongs to the other network
         if password:
             cfg.wifi.password = password
-        extra = {"name": body["name"]} if body.get("name") else {}
-        port, targets = body.get("port"), body.get("targets") or []
+        extra = {"name": text(body, "name")} if body.get("name") else {}
+        port, targets, ap_password = text(body, "port"), body.get("targets") or [], text(body, "ap_password")
+        if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+            raise EspetError("targets must be a list of names")
         if bool(port) == bool(targets):
             raise EspetError("choose a serial port, or at least one device in setup mode")
         if extra and len(targets) > 1:
@@ -418,7 +454,7 @@ class Backend:
 
         def one(target: str, job: Job) -> prov.Result:
             if not port:
-                return prov.over_ap(target, cfg, extra, body.get("ap_password") or "", job.note)
+                return prov.over_ap(target, cfg, extra, ap_password, job.note)
             with self._ports[target]:
                 return prov.over_cable(target, cfg, extra, job.note)
 
@@ -444,15 +480,16 @@ class Backend:
 
     def set_defaults(self, body: dict) -> dict:
         s = settings.load()
-        wifi, mqtt = body["wifi"], body["mqtt"]
+        wifi, mqtt = group(body, "wifi"), group(body, "mqtt")
+        ssid, host, user = text(wifi, "ssid", True), text(mqtt, "host", True), text(mqtt, "user", True)
         # An empty password keeps the saved one, unless it was for something else.
-        if wifi["ssid"] != s.wifi.ssid:
+        if ssid != s.wifi.ssid:
             s.wifi.password = ""
-        if (mqtt["host"], mqtt["user"]) != (s.mqtt.host, s.mqtt.user):
+        if (host, user) != (s.mqtt.host, s.mqtt.user):
             s.mqtt.password = ""
-        s.wifi.ssid, s.wifi.password = wifi["ssid"], wifi.get("password") or s.wifi.password
-        s.mqtt.host, s.mqtt.user, s.mqtt.password = mqtt["host"], mqtt["user"], mqtt.get("password") or s.mqtt.password
-        s.mqtt.port, s.mqtt.tls = int(mqtt["port"] or 0), bool(mqtt["tls"])
+        s.wifi.ssid, s.wifi.password = ssid, text(wifi, "password") or s.wifi.password
+        s.mqtt.host, s.mqtt.user, s.mqtt.password = host, user, text(mqtt, "password") or s.mqtt.password
+        s.mqtt.port, s.mqtt.tls = int(number(mqtt, "port", 65535)), bool(mqtt.get("tls"))
         settings.save(s)
         return self.defaults({})
 
@@ -581,7 +618,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         if self.headers.get("X-Espet") != "1":
             return self._json(403, {"error": "missing X-Espet header"})
-        size = int(self.headers.get("Content-Length") or 0)
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isascii() or not length.isdigit():
+            self.close_connection = True  # there is no telling where the next request starts
+            return self._json(400, {"error": "bad Content-Length"})
+        size = int(length[:20])
         if not 0 <= size <= MAX_BODY:
             return self._json(413, {"error": "too large"})
         body = self.rfile.read(size)
