@@ -260,6 +260,7 @@ def test_ota_refuses_wrong_images(board):
     time.sleep(2)
     after = d.info()
     assert after["uptime_s"] >= before["uptime_s"] and after["ota"]["slot"] == "ota_0" and not after["ota"]["busy"]
+    assert not after["ota"]["can_rollback"] and "other_elf_sha256" not in after["ota"]
 
 
 def test_busy_while_unconfirmed(board):

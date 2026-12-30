@@ -210,6 +210,8 @@ void pet_ota_abort(pet_ota_writer_t *w)
     if (!w) return;
     if (w->began) {
         esp_ota_abort(w->handle);
+        // Leave no valid app descriptor over a partial or damaged slot.
+        esp_partition_erase_range(w->part, 0, PET_OTA_SECTOR);
         pet_post(PET_EVENT_OTA_FAILED, NULL, 0);
     }
     end(w);
@@ -247,6 +249,8 @@ esp_err_t pet_ota_finish(pet_ota_writer_t *w, const char *expected_sha, char *er
     }
     xSemaphoreGive(s_verify);
     if (res != ESP_OK) {
+        // Leave no valid app descriptor over a slot that failed verification.
+        esp_partition_erase_range(w->part, 0, PET_OTA_SECTOR);
         pet_post(PET_EVENT_OTA_FAILED, NULL, 0);
     } else if (!pet_is_online()) {
         pet_note_offline_ota();
