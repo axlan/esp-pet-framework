@@ -65,9 +65,10 @@ idf_component_register(
 )
 
 # cJSON calls itself once per nesting level. Its own limit of 1000 would overflow a
-# task's stack, so a small message could crash the device.
+# task's stack, so a small message could crash the device. In ESP-IDF 6 the component
+# sets the limit itself, and setting it twice is an error, so that value is removed first.
 idf_component_get_property(json_lib ${json} COMPONENT_LIB)
-target_compile_definitions(${json_lib} PRIVATE CJSON_NESTING_LIMIT=20)
+target_compile_options(${json_lib} PRIVATE -UCJSON_NESTING_LIMIT -DCJSON_NESTING_LIMIT=20)
 
 if(CONFIG_PET_TRACE)
     target_linker_script(${COMPONENT_LIB} INTERFACE "linker/pet_trace.ld")

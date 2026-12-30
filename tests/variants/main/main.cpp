@@ -16,7 +16,9 @@ static void app_start(void)
 
 extern "C" void app_main(void)
 {
-    static const pet_setting_t level = {.key = "level", .type = PET_INT, .help = "Level", .def = "1"};
+    // ESP-IDF 6 makes it an error in C++ to leave out a field.
+    static const pet_setting_t level = {.key = "level", .type = PET_INT, .help = "Level", .def = "1",
+                                        .min = 0, .max = 0, .secret = false, .on_change = nullptr};
     ESP_ERROR_CHECK(pet_register_setting(&level));
     ESP_ERROR_CHECK(pet_mqtt_subscribe("x/#", 0, on_message, nullptr) == ESP_ERR_NOT_SUPPORTED ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(pet_ha_add_entity("x", "{}") == ESP_ERR_NOT_SUPPORTED ? ESP_OK : ESP_FAIL);
