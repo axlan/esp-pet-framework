@@ -417,10 +417,9 @@ static void check_gateway(uint32_t now)
     s.arp_at = now;
 }
 
-static void tick(void)
+static void tick(uint32_t now)
 {
     if (!s.started) return;
-    uint32_t now = pet_now_ms();
     s.setup_clients = s.policy.setup_open ? pet_setup_clients() : 0;
     check_gateway(now);
 

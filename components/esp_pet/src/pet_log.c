@@ -154,4 +154,5 @@ static const pet_setting_t SETTINGS[] = {
     {.key = "log_esp", .type = PET_INT, .help = "Log lines to keep for espet log (0: none, 1: errors, 2: warnings, 3: info, 4: debug, 5: all)", .def = TEXT(CONFIG_PET_LOG_ESP_LEVEL), .min = 0, .max = 5, .on_change = changed},
     {.key = "log_console", .type = PET_INT, .help = "Log lines to show on the console (0: none ... 5: all)", .def = TEXT(CONFIG_PET_LOG_CONSOLE_LEVEL), .min = 0, .max = 5, .on_change = changed},
 };
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_LOG_SETTINGS, "update PET_LOG_SETTINGS");
 const pet_feature_t pet_feature_log = {PET_SETTINGS(SETTINGS), .init = configure};

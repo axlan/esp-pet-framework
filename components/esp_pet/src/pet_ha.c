@@ -234,4 +234,5 @@ static void prefix_changed(const char *key) { pet_mqtt_reconfigure(); }
 static const pet_setting_t SETTINGS[] = {
     {.key = "ha_prefix", .type = PET_STRING, .help = "Home Assistant discovery prefix (empty: off)", .def = "homeassistant", .max = 63, .on_change = prefix_changed},
 };
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_HA_SETTINGS, "update PET_HA_SETTINGS");
 const pet_feature_t pet_feature_ha = {PET_SETTINGS(SETTINGS), .on_signal = on_signal};

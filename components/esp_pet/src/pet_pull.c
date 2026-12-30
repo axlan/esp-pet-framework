@@ -125,7 +125,7 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static void on_release(const char *topic, const char *json, size_t len, void *ctx)
 {
-    cJSON *o = pet_parse_json(json, len);
+    cJSON *o = cJSON_ParseWithLength(json, len);
     const char *v = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "version"));
     const char *u = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "url"));
     const char *h = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(o, "sha256"));

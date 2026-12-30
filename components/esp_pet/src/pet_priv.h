@@ -31,10 +31,35 @@ typedef struct {
     size_t setting_count;
     const pet_command_t *commands;
     size_t command_count;
-    void (*init)(void);       // settings are loaded, and the network is not up yet
-    void (*tick)(void);       // about once a second, on the supervisor task
+    void (*init)(void);             // settings are loaded, and the network is not up yet
+    void (*tick)(uint32_t now);     // about once a second, on the supervisor task
     void (*on_signal)(pet_signal_t signal, const void *data);
 } pet_feature_t;
+
+// Exact compile-time builtin setting counts, checked by _Static_assert in each module.
+#define PET_CONFIG_SETTINGS 1
+#if CONFIG_PET_MQTT
+#define PET_MQTT_SETTINGS 5
+#else
+#define PET_MQTT_SETTINGS 0
+#endif
+#if CONFIG_PET_HA
+#define PET_HA_SETTINGS 1
+#else
+#define PET_HA_SETTINGS 0
+#endif
+#if CONFIG_PET_LOG
+#define PET_LOG_SETTINGS 3
+#else
+#define PET_LOG_SETTINGS 0
+#endif
+#if CONFIG_PET_TRACE_TASKS
+#define PET_TRACE_SETTINGS 1
+#else
+#define PET_TRACE_SETTINGS 0
+#endif
+#define PET_BUILTIN_SETTINGS \
+    (PET_CONFIG_SETTINGS + PET_MQTT_SETTINGS + PET_HA_SETTINGS + PET_LOG_SETTINGS + PET_TRACE_SETTINGS)
 
 const pet_feature_t *pet_feature(size_t n);  // NULL after the last one
 // Tells every feature, at once and on this task. Unlike PET_EVENT, which is for the
@@ -66,7 +91,7 @@ void pet_restart_safe(uint32_t delay_ms);
 void pet_restart_app(uint32_t delay_ms);  // leaves safe mode
 esp_err_t pet_clear_app(void);
 esp_err_t pet_factory_reset(void);
-bool pet_erased(void);                    // by either, and about to restart
+bool pet_restarting(void);               // restart scheduled; reject further mutations/commands
 bool pet_image_pending(void);
 void pet_note_offline_ota(void);         // image arrived without WiFi
 
@@ -101,7 +126,6 @@ bool pet_net_setup_url(int socket, char *url, size_t len);
 
 // http
 esp_err_t pet_http_start(void);
-void pet_http_tick(uint32_t now);        // checks that the server still answers
 void pet_http_busy(void);                // for the server's task, during long work
 extern const char pet_page_start[] asm("_binary_index_html_start");
 extern const char pet_page_end[] asm("_binary_index_html_end");
@@ -114,15 +138,13 @@ void pet_config_schema(cJSON *out);
 esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len);
 
 // commands
-// Converts text arguments to their declared types in place.
-esp_err_t pet_cmd_run(const char *name, cJSON *args, cJSON *result, char *err, size_t err_len);
+// Runs a command with parsed JSON args. Returns the {ok, result|error} reply and
+// sets *status (if non-NULL) to the underlying esp_err_t.
+cJSON *pet_cmd_call(const char *name, cJSON *args, esp_err_t *status);
 // Runs a command given as text. Returns the reply: cmd, ok, and result or error,
 // with the request's _id if it has one. `args`: JSON, or empty for none.
 cJSON *pet_cmd_reply(const char *name, const char *args, size_t len);
-// For anything that came over the network. NULL if invalid or nested too deeply.
-cJSON *pet_parse_json(const char *text, size_t len);
 void pet_schema(cJSON *out);             // settings and commands
-void pet_cmd_init(void);
 const char *pet_type_name(pet_type_t t);
 
 // mqtt

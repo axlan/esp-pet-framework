@@ -373,12 +373,11 @@ static bool rebuild(void)
     return false;
 }
 
-static void tick(void)
+static void tick(uint32_t now)
 {
     if (!pet_is_online()) return;
-    uint32_t now = pet_now_ms();
     if (s.dirty) {
-        if (pet_now_ms() - s.dirty_at < s.dirty_wait) return;
+        if (now - s.dirty_at < s.dirty_wait) return;
         s.dirty = false;
         if (!rebuild()) rebuild_after(REBUILD_RETRY_MS);
         return;
@@ -386,7 +385,7 @@ static void tick(void)
     // Cleared before the call: the attempt can fail, and set it again, before
     // the call returns.
     portENTER_CRITICAL(&s.lock);
-    bool due = s.waiting && pet_now_ms() - s.wait_from >= s.wait_ms;
+    bool due = s.waiting && now - s.wait_from >= s.wait_ms;
     if (due) s.waiting = false;
     portEXIT_CRITICAL(&s.lock);
     // Fails harmlessly until the client task has gone idle; tried again next tick.
@@ -414,4 +413,5 @@ static const pet_setting_t SETTINGS[] = {
     {.key = "mqtt_user", .type = PET_STRING, .help = "MQTT user name", .def = "", .max = 127, .on_change = changed},
     {.key = "mqtt_pass", .type = PET_STRING, .help = "MQTT password", .def = "", .max = 127, .secret = true, .on_change = changed},
 };
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_MQTT_SETTINGS, "update PET_MQTT_SETTINGS");
 const pet_feature_t pet_feature_mqtt = {PET_SETTINGS(SETTINGS), .init = init, .tick = tick, .on_signal = on_signal};

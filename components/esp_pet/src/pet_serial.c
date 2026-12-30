@@ -44,9 +44,6 @@ static void run_line(char *line)
     line += strspn(line, " \t");
     size_t n = strcspn(line, " \t{");
     if (!n) return;
-    // Leaves it to the sender to try again after the restart. A cable, unlike a
-    // network connection, does not show that one is coming.
-    if (pet_erased()) return;
     char name[33];
     snprintf(name, sizeof(name), "%.*s", (int)n, line);
     const char *args = line + n + strspn(line + n, " \t");

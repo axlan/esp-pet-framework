@@ -100,7 +100,7 @@ static cJSON *read_json(httpd_req_t *req)
         got += n;
     }
     buf[got] = 0;
-    cJSON *json = pet_parse_json(buf, got);
+    cJSON *json = cJSON_ParseWithLength(buf, got);
     free(buf);
     if (!cJSON_IsObject(json)) {
         cJSON_Delete(json);
@@ -158,18 +158,10 @@ static esp_err_t post_cmd(httpd_req_t *req)
 
     cJSON *args = read_json(req);
     if (!args) return ESP_OK;
-    cJSON *reply = cJSON_CreateObject(), *result = cJSON_CreateObject();
-    char msg[96];
-    esp_err_t err = pet_cmd_run(name, args, result, msg, sizeof(msg));
+    esp_err_t err;
+    cJSON *reply = pet_cmd_call(name, args, &err);
     cJSON_Delete(args);
-    if (err != ESP_OK) {
-        cJSON_Delete(reply);
-        cJSON_Delete(result);
-        return send_error(req, status_for(err), msg);
-    }
-    cJSON_AddBoolToObject(reply, "ok", true);
-    cJSON_AddItemToObject(reply, "result", result);
-    return send_json(req, "200 OK", reply);
+    return send_json(req, status_for(err), reply);
 }
 
 // The whole image. Or with X-Pet-Base: <ID of what the other slot has> and
@@ -343,7 +335,7 @@ static void answer(void *arg) { pet_http_busy(); }
 // Gives the server's task something to do, which it cannot while a handler of
 // the app waits forever. The watchdog does not notice that: a waiting task
 // leaves the CPU to the others.
-void pet_http_tick(uint32_t now)
+static void tick(uint32_t now)
 {
     static uint32_t asked_at;
     static bool asked;
@@ -352,6 +344,8 @@ void pet_http_tick(uint32_t now)
     asked_at = now;
     httpd_queue_work(s_server, answer, NULL);  // if it fails, there are more to come
 }
+
+const pet_feature_t pet_feature_http = {.tick = tick};
 
 esp_err_t pet_http_start(void)
 {

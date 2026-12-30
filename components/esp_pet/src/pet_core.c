@@ -55,12 +55,12 @@ static struct {
     verify_policy_t verify;
     TaskHandle_t task;
     portMUX_TYPE lock;
-    bool restart_set;
+    bool restart_set, erase_app, erase_default;
     uint32_t restart_from, restart_delay;
 } s = {.lock = portMUX_INITIALIZER_UNLOCKED};
 
 extern const pet_feature_t pet_feature_config, pet_feature_mqtt, pet_feature_ha, pet_feature_log, pet_feature_trace,
-    pet_feature_core, pet_feature_net, pet_feature_ota, pet_feature_pull, pet_feature_crash, pet_feature_cmd;
+    pet_feature_core, pet_feature_net, pet_feature_ota, pet_feature_pull, pet_feature_crash, pet_feature_http;
 // Settings and commands are listed in this order.
 static const pet_feature_t *const FEATURES[] = {
     &pet_feature_config,
@@ -83,7 +83,7 @@ static const pet_feature_t *const FEATURES[] = {
     &pet_feature_pull,
 #endif
     &pet_feature_crash,
-    &pet_feature_cmd,
+    &pet_feature_http,
 };
 #define N_FEATURES (sizeof(FEATURES) / sizeof(FEATURES[0]))
 
@@ -157,34 +157,41 @@ void pet_restart_safe(uint32_t delay_ms)
 
 void pet_note_offline_ota(void) { s_offline_ota = OFFLINE_OTA_MAGIC; }
 
-static volatile bool s_erased;
-
-bool pet_erased(void) { return s_erased; }
-
-static esp_err_t erase_partition(const char *name)
+bool pet_restarting(void)
 {
-    s_erased = true;
+    portENTER_CRITICAL(&s.lock);
+    bool r = s.restart_set;
+    portEXIT_CRITICAL(&s.lock);
+    return r;
+}
+
+static void erase_partition(const char *name)
+{
     nvs_flash_deinit_partition(name);
-    return nvs_flash_erase_partition(name);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(nvs_flash_erase_partition(name));
 }
 
 esp_err_t pet_clear_app(void)
 {
     ESP_LOGW(TAG, "erasing app settings");
-    esp_err_t err = erase_partition(PET_APP_NVS);
+    portENTER_CRITICAL(&s.lock);
+    s.erase_app = true;
+    portEXIT_CRITICAL(&s.lock);
     boot_policy_forget(&s_boot);
     pet_restart(500);
-    return err;
+    return ESP_OK;
 }
 
 esp_err_t pet_factory_reset(void)
 {
     ESP_LOGW(TAG, "factory reset");
-    esp_err_t a = erase_partition(PET_APP_NVS);
-    esp_err_t b = erase_partition(NVS_DEFAULT_PART_NAME);
+    portENTER_CRITICAL(&s.lock);
+    s.erase_app = true;
+    s.erase_default = true;
+    portEXIT_CRITICAL(&s.lock);
     boot_policy_forget(&s_boot);
     pet_restart(500);
-    return a != ESP_OK ? a : b;
+    return ESP_OK;
 }
 
 static boot_reset_t classify(esp_reset_reason_t r)
@@ -233,6 +240,11 @@ static void do_restart(void)
     pet_post(PET_EVENT_RESTARTING, NULL, 0);
     pet_signal(PET_SIGNAL_RESTART, NULL);
     vTaskDelay(pdMS_TO_TICKS(200));
+    portENTER_CRITICAL(&s.lock);
+    bool app = s.erase_app, def = s.erase_default;
+    portEXIT_CRITICAL(&s.lock);
+    if (app) erase_partition(PET_APP_NVS);
+    if (def) erase_partition(NVS_DEFAULT_PART_NAME);
     esp_restart();
 }
 
@@ -309,9 +321,8 @@ static void pet_task(void *arg)
         esp_task_wdt_reset();
         uint32_t now = pet_now_ms();
         for (size_t i = 0; i < N_FEATURES; i++) {
-            if (FEATURES[i]->tick) FEATURES[i]->tick();
+            if (FEATURES[i]->tick) FEATURES[i]->tick(now);
         }
-        pet_http_tick(now);
         check_health(now);
 #if CONFIG_PET_BUTTON_GPIO >= 0
         button_tick(now);
@@ -408,7 +419,6 @@ esp_err_t pet_start(const pet_config_t *config)
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) return err;
 
     pet_config_load();
-    pet_cmd_init();
     for (size_t i = 0; i < N_FEATURES; i++) {
         if (FEATURES[i]->init) FEATURES[i]->init();
     }

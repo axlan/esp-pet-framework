@@ -13,7 +13,7 @@ static const char *TAG = "pet_config";
 #define NAMESPACE "pet_cfg"
 #define MAX_TEXT 255
 
-#define MAX_ITEMS (16 + CONFIG_PET_MAX_SETTINGS)  // 16 for the framework, which has 11
+#define MAX_ITEMS (PET_BUILTIN_SETTINGS + CONFIG_PET_MAX_SETTINGS)
 
 static struct {
     const pet_setting_t *def;
@@ -315,6 +315,10 @@ static void notify(uint64_t changed)
 
 esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
 {
+    if (pet_restarting()) {
+        snprintf(err, err_len, "restarting");
+        return ESP_ERR_INVALID_STATE;
+    }
     if (!cJSON_IsObject(patch)) {
         snprintf(err, err_len, "expected a JSON object");
         return ESP_ERR_INVALID_ARG;
@@ -376,6 +380,7 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
 
 esp_err_t pet_set(const char *key, const char *value)
 {
+    if (pet_restarting()) return ESP_ERR_INVALID_STATE;
     if (!key) return ESP_ERR_INVALID_ARG;
     int i = find(key);
     if (i < 0) {
@@ -468,6 +473,7 @@ PET_HANDLER(cmd_set)
 static const pet_setting_t SETTINGS[] = {
     {.key = "name", .type = PET_STRING, .help = "Friendly name", .def = "", .max = 63, .on_change = name_changed},
 };
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_CONFIG_SETTINGS, "update PET_CONFIG_SETTINGS");
 static const pet_command_t COMMANDS[] = {
     PET_CMD("config-get", "Show settings", cmd_get),
     PET_CMD("config-set", "Change settings, given as key=value", cmd_set, .any_args = true),

@@ -33,6 +33,12 @@ PET_HANDLER(cmd_info)
     return ESP_OK;
 }
 
+PET_HANDLER(cmd_schema)
+{
+    pet_schema(result);
+    return ESP_OK;
+}
+
 PET_HANDLER(cmd_tasks)
 {
 #if CONFIG_FREERTOS_USE_TRACE_FACILITY
@@ -71,6 +77,7 @@ static const pet_command_t COMMANDS[] = {
     PET_CMD("factory-reset", "Erase everything and restart", cmd_factory_reset),
     PET_CMD("identify", "Make the device show itself", cmd_identify),
     PET_CMD("info", "Show the device's status", cmd_info),
+    PET_CMD("schema", "Describe every setting and command", cmd_schema),
     PET_CMD("tasks", "Task list with stack and CPU use", cmd_tasks),
 };
 const pet_feature_t pet_feature_core = {PET_COMMANDS(COMMANDS)};

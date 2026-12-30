@@ -56,5 +56,6 @@ static void changed(const char *key) { configure(); }
 static const pet_setting_t SETTINGS[] = {
     {.key = "trace_tasks", .type = PET_BOOL, .help = "Record task switches in traces", .def = "true", .on_change = changed},
 };
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_TRACE_SETTINGS, "update PET_TRACE_SETTINGS");
 const pet_feature_t pet_feature_trace = {PET_SETTINGS(SETTINGS), .init = configure};
 #endif

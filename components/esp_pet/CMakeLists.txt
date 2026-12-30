@@ -1,7 +1,8 @@
 if(CONFIG_PET_NET_QEMU)
     set(optional "src/pet_net_qemu.c")
 else()
-    set(optional "src/pet_net.c" "src/pet_setup.c")
+    set(optional "src/pet_net.c" "src/pet_setup.c"
+                 "src/policy/conn_policy.c" "src/policy/dns_answer.c")
 endif()
 
 if(CONFIG_PET_SERIAL)
@@ -49,12 +50,12 @@ else()
     set(mqtt mqtt)
 endif()
 
+# PRIV_REQUIRES cannot depend on CONFIG_* because IDF expands requirements before reading sdkconfig.
 idf_component_register(
     SRCS "src/pet_core.c" ${optional} "src/pet_core_cmd.c" "src/pet_net_cmd.c"
          "src/pet_http.c" "src/pet_ota.c" "src/pet_cmd.c" "src/pet_config.c" "src/pet_health.c"
          "src/pet_crash.c"
-         "src/policy/net_policy.c" "src/policy/boot_policy.c" "src/policy/json_depth.c"
-         "src/policy/conn_policy.c" "src/policy/dns_answer.c"
+         "src/policy/boot_policy.c" "src/policy/net_policy.c"
     INCLUDE_DIRS "include"
     PRIV_INCLUDE_DIRS "src"
     REQUIRES esp_event ${json}
