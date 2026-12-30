@@ -114,8 +114,11 @@ Three rules keep a device recoverable:
 
 1. **Call `pet_start()` early.** Safe mode cannot protect code that runs before it.
 2. **Return from `app_start`.** New firmware is not confirmed before it does.
-3. **Register a health check** in `app_start` for each important task. Without
-   one, a task that is stuck but not crashing goes unnoticed. When one is missed,
+3. **Register a health check** in `app_start` for each important task, and call
+   `pet_health_feed()` in the task. New firmware is not confirmed before every
+   check has been fed once. To also notice a task that gets stuck later, call
+   `pet_health_set_timeout()` in it once its setup is done. It must then keep
+   feeding. When it misses that deadline, the device restarts, and
    `espet crash --full` shows where every task was.
 
 Add your own HTTP routes to `pet_http_server()` in `app_start`. `/` leads to the settings page unless you take it.
@@ -235,7 +238,7 @@ espet config set <device> log_tags="" log_console=5
 | Internet down, or broker down | Keeps running and retrying. Never restarts for this |
 | Connected, but gateway and broker silent for 5 to 6 minutes | Reconnects WiFi |
 | New firmware crashes, hangs, or is not healthy within 5 minutes | Returns to the old firmware |
-| A task misses its health check, or the HTTP server is stuck for 2 minutes | Restarts, with a core dump. Counts as a crash |
+| A task misses its health check timeout, or the HTTP server is stuck for 2 minutes | Restarts, with a core dump. Counts as a crash |
 | 3 crashes in a row | Safe mode: network, updates and commands work, your app does not run. Retries after 10 minutes, then after 40, and so on up to a day |
 | 3 more crashes in safe mode | Returns to the previous firmware, if there is one |
 

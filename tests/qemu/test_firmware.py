@@ -278,6 +278,15 @@ def test_bad_ota_rolls_back(board, fault):
     assert board.dev.config()["app"]["level"] == 33
 
 
+def test_slow_start_is_confirmed(board):
+    """Its task needs longer to start than its timeout, and another check is fed only once."""
+    boots = board.boots()
+    i = board.dev.ota(board.image("2.0.0-slow"), timeout=150)
+    assert i["version"] == "2.0.0-slow" and i["ota"]["confirmed"]
+    i = board.wait(lambda j: j["uptime_s"] >= i["uptime_s"] + 5)
+    assert i["version"] == "2.0.0-slow" and i["crashes"] == 0 and board.boots() == boots + 1
+
+
 def test_power_cut_during_ota(board):
     image = board.image("2.0.0")
 
