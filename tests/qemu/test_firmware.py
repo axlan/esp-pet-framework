@@ -485,7 +485,9 @@ def test_trace(board):
     board.wait_boot(boots + 1)
     board.wait()
     events = trace.from_dump(firmware, d.coredump())
-    assert events[-1].value.endswith("running crash") and "a warning, 7" in "".join(str(e.value) for e in events)
+    # The web server may still report a lost connection of the polling before.
+    lines = [e.value for e in events if e.kind == "log" and " httpd_" not in e.value]
+    assert lines[-1].endswith("running crash") and "a warning, 7" in "".join(lines)
     events = [e for e in events if e.kind != "log"]
     assert points(events[-16:]) == points(events[-32:-16]) and events[-1].name == "trace command"
     assert [e.task for e in events[-5:]] == ["httpd", "first", "second", "third", "httpd"]
@@ -675,6 +677,16 @@ def test_serial(board):
     board.wait()
     with SerialDevice(board.serial) as d:
         assert d.set_config({"level": 8})["app"] == {"level": 8, "label": "none", "crash_at_start": False, "big": 0}
+
+
+def test_settings_can_be_saved_until_a_restart(board):
+    d = board.dev
+    d.set_config({"label": "restart"})  # restarts 3 s later
+    assert d.info()["boot_id"] and d.set_config({"level": 44})["app"]["level"] == 44 and board.boots() == 1
+    board.wait_boot(2)
+    board.wait()
+    app = d.config()["app"]
+    assert (app["level"], app["big"]) == (44, 77)  # the app saved the second one when told of the restart
 
 
 def test_retained_command_is_ignored(board, mosquitto):

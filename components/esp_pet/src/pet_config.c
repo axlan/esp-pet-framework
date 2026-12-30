@@ -315,8 +315,8 @@ static void notify(uint64_t changed)
 
 esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
 {
-    if (pet_restarting()) {
-        snprintf(err, err_len, "restarting");
+    if (pet_erasing()) {
+        snprintf(err, err_len, "erasing settings");
         return ESP_ERR_INVALID_STATE;
     }
     if (!cJSON_IsObject(patch)) {
@@ -380,7 +380,7 @@ esp_err_t pet_config_patch(const cJSON *patch, char *err, size_t err_len)
 
 esp_err_t pet_set(const char *key, const char *value)
 {
-    if (pet_restarting()) return ESP_ERR_INVALID_STATE;
+    if (pet_erasing()) return ESP_ERR_INVALID_STATE;
     if (!key) return ESP_ERR_INVALID_ARG;
     int i = find(key);
     if (i < 0) {

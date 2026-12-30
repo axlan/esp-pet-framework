@@ -81,8 +81,8 @@ static cJSON *coerce(cJSON *args, cJSON *v, pet_type_t t)
 
 static esp_err_t cmd_run(const char *name, cJSON *args, cJSON *result, char *err, size_t err_len)
 {
-    if (pet_restarting()) {
-        snprintf(err, err_len, "restarting");
+    if (pet_erasing()) {
+        snprintf(err, err_len, "erasing settings");
         return ESP_ERR_INVALID_STATE;
     }
     const pet_command_t *c = find(name);

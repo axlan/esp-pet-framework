@@ -413,6 +413,8 @@ There is **no login**. Use it only on a network you trust:
 - A confirmed firmware that crashes *before* `pet_start()` needs a USB cable.
 - An existing project needs one USB flash, for the partition table.
 - Flash writes during an update briefly stall both cores.
+- JSON nests at most 20 levels deep, also where the app uses cJSON itself. More could
+  overflow a task's stack.
 - MQTT subscriptions last until restart. If a topic is a setting, call
   `pet_restart(3000)` in its `on_change`. A shorter delay can lose the reply on a
   slow link.

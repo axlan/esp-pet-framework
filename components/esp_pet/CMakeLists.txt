@@ -64,6 +64,11 @@ idf_component_register(
     EMBED_TXTFILES "web/index.html"
 )
 
+# cJSON calls itself once per nesting level. Its own limit of 1000 would overflow a
+# task's stack, so a small message could crash the device.
+idf_component_get_property(json_lib ${json} COMPONENT_LIB)
+target_compile_definitions(${json_lib} PRIVATE CJSON_NESTING_LIMIT=20)
+
 if(CONFIG_PET_TRACE)
     target_linker_script(${COMPONENT_LIB} INTERFACE "linker/pet_trace.ld")
 endif()

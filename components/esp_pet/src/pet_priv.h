@@ -91,7 +91,7 @@ void pet_restart_safe(uint32_t delay_ms);
 void pet_restart_app(uint32_t delay_ms);  // leaves safe mode
 esp_err_t pet_clear_app(void);
 esp_err_t pet_factory_reset(void);
-bool pet_restarting(void);               // restart scheduled; reject further mutations/commands
+bool pet_erasing(void);                  // settings are erased at the coming restart, so do not take new ones
 bool pet_image_pending(void);
 void pet_note_offline_ota(void);         // image arrived without WiFi
 

@@ -157,10 +157,10 @@ void pet_restart_safe(uint32_t delay_ms)
 
 void pet_note_offline_ota(void) { s_offline_ota = OFFLINE_OTA_MAGIC; }
 
-bool pet_restarting(void)
+bool pet_erasing(void)
 {
     portENTER_CRITICAL(&s.lock);
-    bool r = s.restart_set;
+    bool r = s.erase_app || s.erase_default;
     portEXIT_CRITICAL(&s.lock);
     return r;
 }
