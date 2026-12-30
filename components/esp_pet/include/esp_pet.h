@@ -20,26 +20,15 @@ extern "C" {
 
 // ---------------------------------------------------------------- lifecycle
 
-typedef struct {
-    const char *project;        // NULL, or the same name as project() in CMakeLists.txt.
-                                // [a-z0-9-], at most 24 characters
-    const char *version;        // NULL: the version in the app image
-    // Create your tasks here and return: a new image is not confirmed before
-    // this returns, and is rolled back in the end. Not called in safe mode.
-    void (*app_start)(void);
-    void (*on_identify)(void);  // optional: blink an LED, etc.
-} pet_config_t;
-
-#ifdef __cplusplus
-#define PET_DEFAULTS(project_, version_) (pet_config_t{project_, version_, nullptr, nullptr})
-#else
-#define PET_DEFAULTS(project_, version_) \
-    ((pet_config_t){.project = (project_), .version = (version_)})
-#endif
-
 // Starts everything and then calls app_start on the calling task. Does not
-// wait for the network. The config struct is copied, its strings are not.
-esp_err_t pet_start(const pet_config_t *config);
+// wait for the network.
+//
+// Create your tasks in app_start and return: a new image is not confirmed before
+// it returns, and is rolled back in the end. Not called in safe mode. May be NULL.
+//
+// The device's name and version come from the app image: project() in
+// CMakeLists.txt, which must be [a-z0-9-] and at most 24 characters, and PROJECT_VER.
+esp_err_t pet_start(void (*app_start)(void));
 
 const char *pet_id(void);         // "<project>-<last 3 MAC bytes>"
 bool pet_in_safe_mode(void);
@@ -115,6 +104,8 @@ typedef struct {
     bool any_args;              // the handler checks the arguments itself, and `args` is not used
 } pet_command_t;
 
+// A command named "identify", without arguments, should make the device show itself,
+// such as by blinking an LED. `espet gui` has a button for it.
 esp_err_t pet_register_command(const pet_command_t *command);
 
 // --------------------------------------------------------------------- MQTT

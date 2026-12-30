@@ -219,8 +219,6 @@ void app_main(void)
     pet_register_command(&BLOCK);
     pet_register_command(&TRACE);
     pet_register_command(&LOG_ALL);
-    pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
-    cfg.app_start = app_start;
-    ESP_ERROR_CHECK(pet_start(&cfg));
+    ESP_ERROR_CHECK(pet_start(app_start));
     ESP_ERROR_CHECK(esp_event_handler_register(PET_EVENT, PET_EVENT_RESTARTING, on_restarting, NULL));
 }

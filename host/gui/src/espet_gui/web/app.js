@@ -263,9 +263,13 @@ function overviewTab(body, name, dev) {
       { title: 'CPU', number: true, cell: t => `${t.cpu_percent.toFixed(2)} %` },
     ], rows), el('p', { class: 'soft' }, 'Over 3 seconds, as a share of one core.'))
   })
+  // Only some apps have this command.
+  const identify = action('Identify', out, run('identify', 'The device shows itself.'))
+  identify.hidden = true
+  let schema
   body.append(problem, alerts, facts,
     card('Actions', el('div', { class: 'buttons' },
-      action('Identify', out, run('identify', 'The device shows itself, if its app supports this.')),
+      identify,
       action('Open setup network', out, run('open-setup', 'Open for 10 minutes.')),
       action('Restart', out, run('reboot', 'Restarting.')), rollback,
       danger('Erase app settings', `Erase the app settings of ${name}? WiFi and MQTT are kept.`, 'clear-app', 'App settings erased. Restarting.'),
@@ -302,6 +306,10 @@ function overviewTab(body, name, dev) {
         ['Crashes in a row', i.crashes], ['Free memory', i.heap_free != null ? kilobytes(i.heap_free) : null],
         ['Lowest ever', i.heap_min != null ? kilobytes(i.heap_min) : null],
       ]))
+    if (!schema) {
+      schema = await api('GET', `${dev}/schema`).catch(() => null)  // tried again at the next poll
+      identify.hidden = !schema?.commands.some(c => c.name === 'identify')
+    }
   })
 }
 

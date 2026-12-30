@@ -8,5 +8,5 @@ from espet import Device, resolve
 
 lamp = Device(resolve("my-lamp").host)
 lamp.set_config({"level": 80})
-lamp.cmd("identify")
+lamp.cmd("identify")  # if the app has registered this command
 ```

@@ -20,13 +20,6 @@ PET_HANDLER(cmd_safe_mode)
 PET_HANDLER(cmd_clear_app) { return pet_clear_app(); }
 PET_HANDLER(cmd_factory_reset) { return pet_factory_reset(); }
 
-PET_HANDLER(cmd_identify)
-{
-    if (!pet_cfg()->on_identify) return ESP_ERR_NOT_SUPPORTED;
-    pet_cfg()->on_identify();
-    return ESP_OK;
-}
-
 PET_HANDLER(cmd_info)
 {
     pet_info_json(result);
@@ -75,7 +68,6 @@ static const pet_command_t COMMANDS[] = {
     PET_CMD("safe-mode", "Restart without the app", cmd_safe_mode),
     PET_CMD("clear-app", "Erase app settings, keep WiFi and MQTT, and restart", cmd_clear_app),
     PET_CMD("factory-reset", "Erase everything and restart", cmd_factory_reset),
-    PET_CMD("identify", "Make the device show itself", cmd_identify),
     PET_CMD("info", "Show the device's status", cmd_info),
     PET_CMD("schema", "Describe every setting and command", cmd_schema),
     PET_CMD("tasks", "Task list with stack and CPU use", cmd_tasks),

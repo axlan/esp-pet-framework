@@ -22,7 +22,5 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(pet_register_setting(&level));
     ESP_ERROR_CHECK(pet_mqtt_subscribe("x/#", 0, on_message, nullptr) == ESP_ERR_NOT_SUPPORTED ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(pet_ha_add_entity("x", "{}") == ESP_ERR_NOT_SUPPORTED ? ESP_OK : ESP_FAIL);
-    pet_config_t cfg = PET_DEFAULTS("pet-minimal", nullptr);
-    cfg.app_start = app_start;
-    ESP_ERROR_CHECK(pet_start(&cfg));
+    ESP_ERROR_CHECK(pet_start(app_start));
 }

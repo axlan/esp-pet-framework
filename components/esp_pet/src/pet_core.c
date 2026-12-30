@@ -41,7 +41,7 @@ static const verify_cfg_t VERIFY_CFG = {
 };
 
 static struct {
-    pet_config_t cfg;
+    const char *project;
     char id[40];
     uint32_t boot_id;             // differs on every boot
     bool started;
@@ -101,7 +101,7 @@ void pet_signal(pet_signal_t signal, const void *data)
 bool verifyRollbackLater(void);
 bool verifyRollbackLater(void) { return true; }
 
-const pet_config_t *pet_cfg(void) { return &s.cfg; }
+const char *pet_project(void) { return s.project; }
 const char *pet_id(void) { return s.id; }
 bool pet_in_safe_mode(void) { return s.safe_mode; }
 bool pet_image_pending(void) { return s.pending_image; }
@@ -109,10 +109,7 @@ uint32_t pet_now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 uint32_t pet_boot_id(void) { return s.boot_id; }
 uint32_t pet_uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
 
-const char *pet_version(void)
-{
-    return s.cfg.version ? s.cfg.version : esp_app_get_description()->version;
-}
+const char *pet_version(void) { return esp_app_get_description()->version; }
 
 const char *pet_topic(char *buf, size_t len, const char *suffix)
 {
@@ -380,26 +377,19 @@ static void decide_boot_mode(void)
     if (s.safe_mode) ESP_LOGE(TAG, "SAFE MODE: the app will not be started");
 }
 
-esp_err_t pet_start(const pet_config_t *config)
+esp_err_t pet_start(void (*app_start)(void))
 {
     if (s.started) return ESP_ERR_INVALID_STATE;
-    if (!config) return ESP_ERR_INVALID_ARG;
 #if CONFIG_PET_LOG
     pet_log_init();
 #endif
-    // Updates are matched by the name in the image, so there can be only one.
-    const char *built_as = esp_app_get_description()->project_name;
-    if (config->project && strcmp(config->project, built_as)) {
-        ESP_LOGE(TAG, "project '%s' must be the name in project() in CMakeLists.txt, which is '%s'",
-                 config->project, built_as);
+    const char *project = esp_app_get_description()->project_name;
+    if (!project_ok(project)) {
+        ESP_LOGE(TAG, "project() in CMakeLists.txt is '%s', but must be 1-24 characters from a-z, 0-9 and -",
+                 project);
         return ESP_ERR_INVALID_ARG;
     }
-    if (!project_ok(built_as)) {
-        ESP_LOGE(TAG, "project '%s' must be 1-24 characters from a-z, 0-9 and -", built_as);
-        return ESP_ERR_INVALID_ARG;
-    }
-    s.cfg = *config;
-    s.cfg.project = built_as;
+    s.project = project;
     s.boot_id = esp_random();
     pet_crash_init();
     pet_ota_init();
@@ -407,7 +397,7 @@ esp_err_t pet_start(const pet_config_t *config)
 
     uint8_t mac[6];
     ESP_RETURN_ON_FALSE(esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK, ESP_FAIL, TAG, "no MAC");
-    snprintf(s.id, sizeof(s.id), "%s-%02x%02x%02x", s.cfg.project, mac[3], mac[4], mac[5]);
+    snprintf(s.id, sizeof(s.id), "%s-%02x%02x%02x", s.project, mac[3], mac[4], mac[5]);
     ESP_LOGI(TAG, "%s version %s, last reset: %s%s", s.id, pet_version(), reset_name(s.reset),
              s.pending_image ? ", image not confirmed yet" : "");
 
@@ -450,7 +440,7 @@ esp_err_t pet_start(const pet_config_t *config)
         return ESP_ERR_NO_MEM;
     }
     s.started = true;
-    if (!s.safe_mode && s.cfg.app_start) s.cfg.app_start();
+    if (!s.safe_mode && app_start) app_start();
     s.app_started = true;
     return ESP_OK;
 }
@@ -462,7 +452,7 @@ void pet_info_json(cJSON *out)
     cJSON_AddNumberToObject(out, "api", PET_API_VERSION);
     cJSON_AddStringToObject(out, "id", s.id);
     cJSON_AddStringToObject(out, "name", name[0] ? name : s.id);
-    cJSON_AddStringToObject(out, "project", s.cfg.project);
+    cJSON_AddStringToObject(out, "project", s.project);
     cJSON_AddStringToObject(out, "version", pet_version());
     // The start of the ELF file's hash, by which the host finds that file.
     const uint8_t *sha = esp_app_get_description()->app_elf_sha256;

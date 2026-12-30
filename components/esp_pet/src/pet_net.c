@@ -350,7 +350,7 @@ static void start_mdns(void)
     refresh_name();
     mdns_txt_item_t txt[] = {
         {"id", pet_id()},
-        {"project", pet_cfg()->project},
+        {"project", pet_project()},
         {"version", pet_version()},
         {"state", pet_in_safe_mode() ? "safe_mode" : pet_net_state()},
         {"api", "1"},

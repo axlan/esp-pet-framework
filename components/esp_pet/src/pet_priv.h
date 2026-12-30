@@ -79,7 +79,7 @@ static inline const char *pet_str_arg(const cJSON *args, const char *name)
 }
 
 // core
-const pet_config_t *pet_cfg(void);
+const char *pet_project(void);
 const char *pet_version(void);
 uint32_t pet_now_ms(void);               // wraps after 49 days
 uint32_t pet_uptime_s(void);
