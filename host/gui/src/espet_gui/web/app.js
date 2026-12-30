@@ -631,7 +631,7 @@ function defaultsPage(main) {
   const out = outcome(), box = el('div', { class: 'card' })
   main.append(el('h1', {}, 'WiFi and broker'), el('p', { class: 'soft' }, 'What new devices are set up with. The espet command uses the same values.'), box)
   show(box, async () => {
-    const d = await api('GET', 'defaults')
+    const d = await api('GET', 'defaults?saved=1')
     const kept = set => ({ placeholder: set ? 'saved, not shown' : 'not set' })
     const ssid = text({ value: d.wifi.ssid, maxLength: 32 }), pass = secret(kept(d.wifi.password_set))
     const host = text({ value: d.mqtt.host }), port = el('input', { type: 'number', min: 0, max: 65535, value: d.mqtt.port })

@@ -150,8 +150,9 @@ class Device(BaseDevice):
                 if progress:
                     progress(min(i + 4096, len(data)), len(data))
 
-        # The device checks the whole image before it answers, which takes a second or so.
-        timeout = httpx.Timeout(180, read=60)
+        # The device checks the whole image before it answers, which takes a second or so,
+        # but over a minute in a busy emulator.
+        timeout = httpx.Timeout(180, read=120)
         self._request("POST", "ota", content=body(), headers=headers | {"Content-Length": str(len(data))}, timeout=timeout)
 
     def ota(
@@ -174,9 +175,12 @@ class Device(BaseDevice):
         except NoAnswer as err:
             # The device restarts ~1 s after answering, and bad WiFi can lose that answer.
             try:
-                self.wait(lambda i: i.get("boot_id") != before.get("boot_id"), min(15, timeout))
+                now = self.wait(lambda i: i.get("boot_id") != before.get("boot_id"), min(30, timeout))
             except NotFound:
                 raise err from None
+            if now["ota"]["slot"] == before["ota"]["slot"]:
+                # Power loss during the upload, or new firmware that failed at once. It looks the same from here.
+                raise NoAnswer(f"{self.host} restarted before it answered, and still runs {now['version']}. Try again.") from err
         status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
         seen_new = False
 

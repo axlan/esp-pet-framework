@@ -496,7 +496,8 @@ class Backend:
         return self._start(f"Setup of {port or ', '.join(targets)}", work)
 
     def defaults(self, q: dict) -> dict:
-        s = settings.load()
+        # The form edits what is saved. Setup uses the environment as well.
+        s = settings.load(use_env="saved" not in q)
         out = {k: {f: v for f, v in d.items() if f != "password"} | {"password_set": bool(d["password"])} for k, d in asdict(s).items()}
         return {**out, "path": str(settings.path()), "overridden": settings.overridden()}
 
@@ -514,7 +515,7 @@ class Backend:
         s.mqtt.host, s.mqtt.user, s.mqtt.password = host, user, text(mqtt, "password") or s.mqtt.password
         s.mqtt.port, s.mqtt.tls = int(number(mqtt, "port", 65535)), bool(mqtt.get("tls"))
         settings.save(s)
-        return self.defaults({})
+        return self.defaults({"saved": "1"})
 
     # ----------------------------------------------------------------- jobs
 

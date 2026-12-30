@@ -194,9 +194,13 @@ def test_an_update_whose_answer_got_lost_still_counts(update, monkeypatch):
 
     # Still on the old boot for a moment (pet_restart(1000)) before restarting into the new slot.
     assert Loses(before, before, after).ota(new) == after
-    # Rebooted straight back to the old slot -> classified as a rollback, not a network timeout.
-    with pytest.raises(RolledBack):
+    # Restarted into the old slot, as after a power loss. Nothing says that the new firmware ran.
+    with pytest.raises(NoAnswer, match="still runs 1"):
         Loses(before, before | {"boot_id": "b"}).ota(new)
+    # The new firmware was seen running, and then went back.
+    trying = after | {"ota": {"slot": "ota_1", "confirmed": False}}
+    with pytest.raises(RolledBack):
+        Loses(before, trying, trying, before | {"boot_id": "c"}).ota(new)
     # Never restarted -> original NoAnswer propagates.
     with pytest.raises(NoAnswer, match="timed out"):
         Loses(before, before).ota(new, timeout=0.05)

@@ -317,6 +317,21 @@ def test_saved_passwords_are_never_sent(web, monkeypatch):
     assert "env-mqtt-secret" not in settings.path().read_text()
 
 
+def test_the_defaults_form_shows_what_is_saved(web, monkeypatch):
+    s = settings.Settings(settings.Wifi("home", "hush1"), settings.Mqtt("broker", user="u", password="hush2"))
+    settings.save(s)
+    monkeypatch.setenv("ESPET_WIFI_SSID", "guest")
+    monkeypatch.setenv("MQTT_HOSTNAME", "elsewhere")
+    used, form = web.get("api/defaults").json(), web.get("api/defaults", params={"saved": 1}).json()
+    assert (used["wifi"]["ssid"], used["mqtt"]["host"]) == ("guest", "elsewhere")  # for the setup page
+    # Saving the form with another port keeps the rest, the passwords too.
+    body = {k: {f: v for f, v in form[k].items() if f != "password_set"} | {"password": ""} for k in ("wifi", "mqtt")}
+    body["mqtt"]["port"] = 1884
+    assert web.put("api/defaults", json=body).json()["wifi"] == {"ssid": "home", "password_set": True}
+    s.mqtt.port = 1884
+    assert settings.load(use_env=False) == s
+
+
 def test_concurrent_log_polls_serialize_shared_decoder(web, dev):  # noqa: F811
     from concurrent.futures import ThreadPoolExecutor
 
