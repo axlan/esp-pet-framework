@@ -330,7 +330,7 @@ esp_err_t pet_net_scan(cJSON *array)
 
 // ----------------------------------------------------------------------- mDNS
 
-void pet_net_refresh_name(void)
+static void refresh_name(void)
 {
     if (!s.mdns) return;
     char name[64];
@@ -347,7 +347,7 @@ static void start_mdns(void)
     }
     s.mdns = true;
     mdns_hostname_set(pet_id());
-    pet_net_refresh_name();
+    refresh_name();
     mdns_txt_item_t txt[] = {
         {"id", pet_id()},
         {"project", pet_cfg()->project},
@@ -417,10 +417,9 @@ static void check_gateway(uint32_t now)
     s.arp_at = now;
 }
 
-void pet_net_tick(void)
+static void tick(uint32_t now)
 {
     if (!s.started) return;
-    uint32_t now = pet_now_ms();
     s.setup_clients = s.policy.setup_open ? pet_setup_clients() : 0;
     check_gateway(now);
 
@@ -493,3 +492,12 @@ void pet_net_info(cJSON *out)
     cJSON_AddStringToObject(out, "mac", mac_text);
     cJSON_AddNumberToObject(out, "rssi", ap.rssi);
 }
+
+static void on_signal(pet_signal_t signal, const void *data)
+{
+    if (signal == PET_SIGNAL_NAME) refresh_name();
+}
+
+const pet_feature_t pet_feature_net = {
+    .commands = pet_net_commands, .command_count = PET_NET_COMMANDS, .tick = tick, .on_signal = on_signal,
+};

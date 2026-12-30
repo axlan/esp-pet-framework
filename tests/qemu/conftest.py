@@ -1,6 +1,7 @@
 """Runs the real firmware in QEMU and drives it with the real host library.
 
 Build first:  scripts/idf.sh tests/qemu/app build
+              scripts/idf.sh tests/qemu/app -B build/text -DSDKCONFIG=build/text/sdkconfig -DPET_VARIANT=text build
 Then run:     uv run --project host pytest tests/qemu -n 3
 """
 
@@ -20,19 +21,26 @@ from pathlib import Path
 
 import pytest
 
-from espet import Broker, Device, Image, Mqtt, NotFound
+from espet import Broker, Device, Image, Mqtt, NotFound, builds
 
 collect_ignore = ["app"]  # downloaded components bring tests of their own
 HERE = Path(__file__).parent
 BUILD = HERE / "app" / "build"
+TEXT = BUILD / "text"  # the same app with the simple parts in place of the advanced ones
 IDF = f"espressif/idf:{os.environ.get('IDF_VERSION', 'v5.5.7')}"
 FLASH_SIZE = 4 * 1024 * 1024
 HOST = "10.0.2.2"  # this PC, as seen from inside QEMU
 
 
-@pytest.fixture(autouse=True, scope="session")
-def builds_folder(tmp_path_factory):
-    os.environ["ESPET_BUILDS"] = str(tmp_path_factory.mktemp("builds"))  # not among the real devices
+def pytest_collection_modifyitems(items):
+    for item in items:
+        item.add_marker(pytest.mark.timeout(600))  # the emulator is slow, but not that slow
+
+
+@pytest.fixture(autouse=True)
+def builds_folder(tmp_path, monkeypatch):
+    """Not among those of real devices. Empty, so updates are whole images unless a test archives what the device runs."""
+    monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
 
 
 def free_port() -> int:
@@ -43,8 +51,8 @@ def free_port() -> int:
 
 def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: bool = False, moved: bool = False) -> bytes:
     """The built app with another version. It gets its own ELF hash too, as a
-    separately compiled image would have. `fill` changes 32 sectors more. `moved`
-    has 8 sectors of the framework once more, further back."""
+    separately compiled image would have. `fill` changes 128 KB more. `moved`
+    has 32 KB of the framework once more, further back."""
     b = bytearray((BUILD / "pet-test.bin").read_bytes()[:-32])
     before = 0
     after = 0
@@ -70,7 +78,7 @@ def make_image(version: str, project: str = "pet-test", chip: int = 0, fill: boo
 
 
 class Board:
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, build: Path = BUILD):
         self.folder = folder
         self.flash = folder / "flash.bin"
         self.port = free_port()
@@ -81,8 +89,8 @@ class Board:
         self.extra = os.environ.get("QEMU_EXTRA", "")  # for example " -gdb tcp:127.0.0.1:3333"
         self.dev = Device(f"127.0.0.1:{self.port}")
         flash = bytearray(b"\xff" * FLASH_SIZE)
-        for offset, name in json.loads((BUILD / "flasher_args.json").read_text())["flash_files"].items():
-            data = (BUILD / name).read_bytes()
+        for offset, name in json.loads((build / "flasher_args.json").read_text())["flash_files"].items():
+            data = (build / name).read_bytes()
             flash[int(offset, 16) : int(offset, 16) + len(data)] = data
         self.flash.write_bytes(flash)
         efuse = bytearray(124)
@@ -172,12 +180,28 @@ class Board:
         p.write_bytes(make_image(version, **kw))
         return Image.load(p)
 
+    def archive(self, version: str = "") -> bytes:
+        """Keeps an image of image(), or the first one, so that an update of its slot has only what changed."""
+        p = self.folder / f"{version}.bin" if version else BUILD / "pet-test.bin"
+        image = Image.load(p)
+        builds.archive(p, image)
+        return image.data
+
 
 @pytest.fixture
 def board(tmp_path):
-    if not (BUILD / "pet-test.bin").exists():
-        pytest.fail("build the app first: scripts/idf.sh tests/qemu/app build")
-    b = Board(tmp_path)
+    yield from running(tmp_path, BUILD, "build")
+
+
+@pytest.fixture
+def text_board(tmp_path):
+    yield from running(tmp_path, TEXT, "-B build/text -DSDKCONFIG=build/text/sdkconfig -DPET_VARIANT=text build")
+
+
+def running(folder: Path, build: Path, how: str):
+    if not (build / "pet-test.bin").exists():
+        pytest.fail(f"build the app first: scripts/idf.sh tests/qemu/app {how}")
+    b = Board(folder, build)
     b.power_on()
     try:
         b.wait()

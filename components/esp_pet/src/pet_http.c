@@ -100,7 +100,7 @@ static cJSON *read_json(httpd_req_t *req)
         got += n;
     }
     buf[got] = 0;
-    cJSON *json = pet_parse_json(buf, got);
+    cJSON *json = cJSON_ParseWithLength(buf, got);
     free(buf);
     if (!cJSON_IsObject(json)) {
         cJSON_Delete(json);
@@ -126,8 +126,7 @@ static esp_err_t get_info(httpd_req_t *req)
 static esp_err_t get_schema(httpd_req_t *req)
 {
     cJSON *o = cJSON_CreateObject();
-    pet_config_schema(cJSON_AddArrayToObject(o, "settings"));
-    pet_cmd_schema(cJSON_AddArrayToObject(o, "commands"));
+    pet_schema(o);
     return send_json(req, "200 OK", o);
 }
 
@@ -159,67 +158,46 @@ static esp_err_t post_cmd(httpd_req_t *req)
 
     cJSON *args = read_json(req);
     if (!args) return ESP_OK;
-    cJSON *reply = cJSON_CreateObject(), *result = cJSON_CreateObject();
-    char msg[96];
-    esp_err_t err = pet_cmd_run(name, args, result, msg, sizeof(msg));
+    esp_err_t err;
+    cJSON *reply = pet_cmd_call(name, args, &err);
     cJSON_Delete(args);
-    if (err != ESP_OK) {
-        cJSON_Delete(reply);
-        cJSON_Delete(result);
-        return send_error(req, status_for(err), msg);
-    }
-    cJSON_AddBoolToObject(reply, "ok", true);
-    cJSON_AddItemToObject(reply, "result", result);
-    return send_json(req, "200 OK", reply);
+    return send_json(req, status_for(err), reply);
 }
 
-#if CONFIG_PET_OTA_CHANGED
-// Hashes of the first ?count= sectors of the running slot, then of the other one.
-static esp_err_t get_ota_hashes(httpd_req_t *req)
-{
-    char query[24], count[8];
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
-        httpd_query_key_value(query, "count", count, sizeof(count)) != ESP_OK) {
-        return send_error(req, "400 Bad Request", "count is missing");
-    }
-    size_t want = strtoul(count, NULL, 10);
-    if (!want || want > pet_ota_sectors()) return send_error(req, "400 Bad Request", "the image does not fit in a slot");
-    uint8_t *buf = malloc(PET_OTA_SECTOR), out[64 * PET_OTA_HASH];
-    if (!buf) return httpd_resp_send_500(req);
-    httpd_resp_set_type(req, "application/octet-stream");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    esp_err_t err = ESP_OK;
-    for (int slot = 0; slot < 2 && err == ESP_OK; slot++) {
-        size_t len = 0;
-        for (size_t n = 0; n < want && err == ESP_OK; n++) {
-            size_t got = pet_ota_sector_hash(slot, n, buf, out + len);
-            if (!got) err = ESP_FAIL;  // closes the connection, so nobody takes it for complete
-            len += got;
-            if (err == ESP_OK && (len == sizeof(out) || n + 1 == want)) {
-                err = httpd_resp_send_chunk(req, (const char *)out, len);
-                len = 0;
-                pet_http_busy();
-            }
-        }
-    }
-    free(buf);
-    return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
-}
-#endif
-
-// The whole image, or with X-Pet-Size only its changed sectors. See pet_ota.c.
+// The whole image. Or with X-Pet-Base: <ID of what the other slot has> and
+// X-Pet-Size: <size of the image>, only what is different, see pet_ota_sectors.c.
 static esp_err_t post_ota(httpd_req_t *req)
 {
-    char msg[96] = "", sha[65] = "", force[4] = "", size[12] = "";
+    char msg[96] = "", sha[65] = "", force[4] = "", size[12] = "", base[65] = "";
     httpd_req_get_hdr_value_str(req, "X-Pet-Sha256", sha, sizeof(sha));
     httpd_req_get_hdr_value_str(req, "X-Pet-Force", force, sizeof(force));
+    httpd_req_get_hdr_value_str(req, "X-Pet-Base", base, sizeof(base));
     httpd_req_get_hdr_value_str(req, "X-Pet-Size", size, sizeof(size));
 
     pet_ota_writer_t *w = NULL;
-    esp_err_t err = pet_ota_open(&w, size[0] ? strtoul(size, NULL, 10) : req->content_len, size[0], force[0] == '1',
-                                 msg, sizeof(msg));
+    esp_err_t err = ESP_OK;
+#if CONFIG_PET_OTA_SECTORS
+    pet_ota_sectors_t *changed = NULL;
+#else
+    if (base[0]) {
+        snprintf(msg, sizeof(msg), "this firmware only takes whole images");
+        err = ESP_ERR_NOT_SUPPORTED;
+    }
+#endif
+    size_t total = base[0] ? strtoul(size, NULL, 10) : req->content_len;
+    if (err == ESP_OK && !pet_ota_claim(msg, sizeof(msg))) err = ESP_ERR_INVALID_STATE;
+    if (err == ESP_OK) {
+        err = pet_ota_open(&w, total, force[0] == '1', msg, sizeof(msg));
+        if (err != ESP_OK) pet_ota_release();
+    }
     char *buf = err == ESP_OK ? malloc(4096) : NULL;
     if (err == ESP_OK && !buf) err = ESP_ERR_NO_MEM;
+#if CONFIG_PET_OTA_SECTORS
+    if (err == ESP_OK && base[0]) {
+        changed = pet_ota_sectors_open(w, total, base, msg, sizeof(msg));
+        if (!changed) err = ESP_ERR_INVALID_ARG;
+    }
+#endif
 
     size_t left = req->content_len;
     int stalls = 0;
@@ -234,9 +212,21 @@ static esp_err_t post_ota(httpd_req_t *req)
         stalls = 0;
         left -= n;
         pet_health_feed(s_alive);  // busy for minutes, but not stuck
+#if CONFIG_PET_OTA_SECTORS
+        if (changed) {
+            err = pet_ota_sectors_write(changed, buf, n, msg, sizeof(msg));
+            continue;
+        }
+#endif
         err = pet_ota_write(w, buf, n, msg, sizeof(msg));
     }
     free(buf);
+#if CONFIG_PET_OTA_SECTORS
+    if (changed) {
+        esp_err_t end = pet_ota_sectors_close(changed, err == ESP_OK, msg, sizeof(msg));
+        if (err == ESP_OK) err = end;
+    }
+#endif
     pet_http_busy();  // the check of the image takes a while too
     if (err == ESP_OK) err = pet_ota_finish(w, sha[0] ? sha : NULL, msg, sizeof(msg));
     else pet_ota_abort(w);
@@ -326,6 +316,8 @@ static esp_err_t get_trace(httpd_req_t *req) { return send_records(req, pet_trac
 static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t error)
 {
     char url[40];
+    // Tells a host which features this firmware has, also on the setup network.
+    if (!strncmp(req->uri, "/api/pet/", 9)) return send_error(req, "404 Not Found", "not found");
     bool lost = pet_net_setup_url(httpd_req_to_sockfd(req), url, sizeof(url));
     if (!lost && !strcmp(req->uri, "/")) {
         strcpy(url, "/pet");
@@ -343,7 +335,7 @@ static void answer(void *arg) { pet_http_busy(); }
 // Gives the server's task something to do, which it cannot while a handler of
 // the app waits forever. The watchdog does not notice that: a waiting task
 // leaves the CPU to the others.
-void pet_http_tick(uint32_t now)
+static void tick(uint32_t now)
 {
     static uint32_t asked_at;
     static bool asked;
@@ -352,6 +344,8 @@ void pet_http_tick(uint32_t now)
     asked_at = now;
     httpd_queue_work(s_server, answer, NULL);  // if it fails, there are more to come
 }
+
+const pet_feature_t pet_feature_http = {.tick = tick};
 
 esp_err_t pet_http_start(void)
 {
@@ -371,9 +365,6 @@ esp_err_t pet_http_start(void)
 #endif
         API("cmd/*", HTTP_POST, post_cmd),
         API("ota", HTTP_POST, post_ota),
-#if CONFIG_PET_OTA_CHANGED
-        API("ota/hashes", HTTP_GET, get_ota_hashes),
-#endif
     };
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = CONFIG_PET_HTTP_STACK;

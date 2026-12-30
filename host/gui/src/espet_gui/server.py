@@ -5,6 +5,7 @@ It answers this PC only, unless given another address. Requests that take long r
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import ipaddress
 import json
@@ -27,7 +28,7 @@ from espet.broker import Broker
 from espet.cable import SerialDevice, is_port
 from espet.device import Device
 from espet.elf import Elf
-from espet.errors import EspetError, NoAnswer, NoElf, NotFound, Rejected
+from espet.errors import EspetError, NoElf, NotFound, Rejected
 from espet.image import Image
 from serial.tools import list_ports
 
@@ -35,6 +36,7 @@ WEB = Path(__file__).parent / "web"
 FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
 MAX_BODY = 256 * 1024 * 1024  # ELF files with debug information are large
 KEEP_JOBS = 20
+KEEP_UPLOADS = 5
 SHOWN_EVENTS = 2000
 
 
@@ -51,6 +53,7 @@ class Job:
         self.error: dict | None = None
         self.file: tuple[str, bytes] | None = None  # to download
         self.stop = threading.Event()
+        self._lock = threading.Lock()
         self._work = work
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -64,14 +67,26 @@ class Job:
             self.state = "failed"
 
     def note(self, text: str) -> None:
-        self.lines.append(text)
+        with self._lock:
+            self.lines.append(text)
 
     def sent(self, done: int, total: int) -> None:
         self.progress = done / total if done < total else None
 
     def as_dict(self) -> dict:
-        keys = ("id", "title", "state", "lines", "progress", "error", "stoppable")
-        return {k: getattr(self, k) for k in keys} | {"file": self.file[0] if self.file else None, "stopping": self.stop.is_set()}
+        with self._lock:
+            lines = list(self.lines)
+        return {
+            "id": self.id,
+            "title": self.title,
+            "state": self.state,
+            "lines": lines,
+            "progress": self.progress,
+            "error": self.error,
+            "stoppable": self.stoppable,
+            "file": self.file[0] if self.file else None,
+            "stopping": self.stop.is_set(),
+        }
 
 
 def describe(e: Exception) -> dict:
@@ -85,6 +100,34 @@ def describe(e: Exception) -> dict:
 def plain(name: str) -> str:
     """A name that is safe in a path, a URL and a header."""
     return re.sub(r"[^\w.-]+", "_", name, flags=re.ASCII).strip(".") or "file"
+
+
+# Checked parts of a request, whose absence or type is the page's mistake and not a bug here.
+
+
+def text(body: dict, key: str, required: bool = False) -> str:
+    value = body.get(key)
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str):
+        raise EspetError(f"{key} must be text")
+    return value
+
+
+def number(body: dict, key: str, most: int) -> float:
+    try:
+        value = float(body.get(key) or 0)
+    except (TypeError, ValueError):
+        value = -1
+    if not 0 <= value <= most:  # nor NaN
+        raise EspetError(f"{key} must be a number from 0 to {most}")
+    return value
+
+
+def group(body: dict, key: str) -> dict:
+    if not isinstance(body.get(key), dict):
+        raise EspetError(f"{key} must be an object")
+    return body[key]
 
 
 def elf_of(build: str) -> Path:
@@ -107,17 +150,20 @@ class Backend:
     """What the page can ask for. The method for `GET /api/x/y` is in ROUTES."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.jobs: dict[str, Job] = {}
         self._temp = tempfile.TemporaryDirectory(prefix="espet-gui-")
         self.folder = Path(self._temp.name)
         self._hosts: dict[str, tuple[str, float]] = {}  # ID: address ("" for none), and until when to believe it
-        self._logs: dict[str, traces.Decoder] = {}
+        self._logs: dict[str, tuple[threading.Lock, traces.Decoder]] = {}
         self._ports: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
     def close(self) -> None:
-        for j in self.jobs.values():
+        with self._lock:
+            jobs = list(self.jobs.values())
+        for j in jobs:
             j.stop.set()
-        for j in self.jobs.values():
+        for j in jobs:
             if j.stoppable:
                 j.thread.join(10)  # a release is withdrawn at its end
         self._temp.cleanup()
@@ -141,7 +187,7 @@ class Backend:
         return host
 
     @contextmanager
-    def connect(self, name: str) -> Iterator[Device]:
+    def connect(self, name: str) -> Iterator[Device | SerialDevice]:
         if is_port(name):
             check_port(name)
             with self._ports[name], SerialDevice(name) as dev:  # one at a time
@@ -155,7 +201,7 @@ class Backend:
                 self._hosts.pop(name, None)
             raise
 
-    def _ask(self, name: str, command: str, args: dict | None = None, direct: Callable[[Device], Any] | None = None) -> Any:
+    def _ask(self, name: str, command: str, args: dict | None = None, direct: Callable[[Device | SerialDevice], Any] | None = None) -> Any:
         return ops.run_command(name, command, args or {}, connect=self.connect, direct=direct)
 
     def find(self, q: dict) -> dict:
@@ -170,7 +216,9 @@ class Backend:
         return [{"port": p.device, "name": p.description} for p in list_ports.comports() if p.vid is not None]
 
     def info(self, q: dict, name: str) -> dict:
-        return self._ask(name, "info", direct=lambda d: d.info())
+        i = self._ask(name, "info", direct=lambda d: d.info())
+        builds.seen(i)
+        return i
 
     def config(self, q: dict, name: str) -> dict:
         return self._ask(name, "config-get", direct=lambda d: d.config())
@@ -178,17 +226,8 @@ class Backend:
     def set_config(self, body: dict, name: str) -> dict:
         return self._ask(name, "config-set", body, lambda d: d.set_config(body))
 
-    def schema(self, q: dict, name: str) -> dict | None:
-        """None if the device can only be reached by a way that has no schema."""
-        if is_port(name):
-            return None
-        try:
-            with self.connect(name) as dev:
-                return dev.schema()
-        except NoAnswer:
-            raise
-        except NotFound:
-            return None
+    def schema(self, q: dict, name: str) -> dict:
+        return self._ask(name, "schema", direct=lambda d: d.schema())
 
     def cmd(self, body: dict, name: str, command: str) -> dict:
         return self._ask(name, command, body)
@@ -198,16 +237,22 @@ class Backend:
             return ops.measure_tasks(dev, 3)
 
     def log(self, q: dict, name: str) -> dict:
-        with self.connect(name) as dev:
-            key = q.get("after") or uuid.uuid4().hex  # each open page reads on by itself
-            decoder = self._logs.get(key) or traces.Decoder(load_elf)
+        key = q.get("after") or uuid.uuid4().hex  # each open page reads on by itself
+        with self._lock:
+            entry = self._logs.get(key)
+        if entry is None:
+            entry = (threading.Lock(), traces.Decoder(load_elf))
+        lock, decoder = entry
+        with lock, self.connect(name) as dev:
             before = decoder.lost
             text = traces.text(traces.read_log(decoder, dev))
-        self._logs.pop(key, None)
-        self._logs[key] = decoder
-        while len(self._logs) > 20:
-            self._logs.pop(next(iter(self._logs)), None)  # of a page closed long ago
-        return {"text": text, "cursor": key, "lost": decoder.lost - before}
+            lost = decoder.lost - before
+        with self._lock:
+            self._logs.pop(key, None)
+            self._logs[key] = entry
+            while len(self._logs) > 20:
+                self._logs.pop(next(iter(self._logs)), None)  # of a page closed long ago
+        return {"text": text, "cursor": key, "lost": lost}
 
     # -------------------------------------------------------------- crashes
 
@@ -253,7 +298,7 @@ class Backend:
     def add_elf(self, data: bytes, q: dict) -> dict:
         """Archives the ELF file of `build`, which came to the device some other way."""
         Elf(data)  # or it is something else
-        build = q["build"]
+        build = text(q, "build", required=True)
         path = self.folder / f"{uuid.uuid4().hex}.elf"
         path.write_bytes(data)
         try:
@@ -267,18 +312,23 @@ class Backend:
     # --------------------------------------------------------------- traces
 
     def trace(self, body: dict, name: str) -> dict:
-        seconds, crash = min(float(body.get("seconds") or 0), 600), bool(body.get("crash"))
+        seconds, crash = number(body, "seconds", 600), bool(body.get("crash"))
 
         def work(job: Job) -> dict:
-            lost = 0
+            lost, problem = 0, ""
             with self.connect(name) as dev:
                 if crash:
                     elf = elf_of(dev.cmd("crash-info")["build_id"])
                     events = traces.from_dump(elf.read_bytes(), dev.coredump())
                 else:
                     events = []
-                    for new, lost in traces.follow(dev, load_elf, seconds, job.stop.is_set):
-                        events += new
+                    try:
+                        for new, lost in traces.follow(dev, load_elf, seconds, job.stop.is_set, job.note):
+                            events += new
+                    except EspetError as e:
+                        if not events or isinstance(e, NoElf):
+                            raise
+                        problem = str(e)  # what there is so far is still worth having
             path = self.folder / f"{job.id}.json"
             traces.save(events, path)
             job.file = f"{plain(name)}-trace.json", path.read_bytes()
@@ -290,6 +340,7 @@ class Backend:
                 "switches": len(events) - len(shown),
                 "seconds": events[-1].time - events[0].time if events else 0,
                 "lost": lost,
+                "problem": problem,
             }
 
         return self._start(f"Trace of {name}", work, stoppable=not crash)
@@ -300,27 +351,33 @@ class Backend:
         """An image, or its ELF file if `for` is the image's ID."""
         if image := q.get("for"):
             path = self._image({"upload": image}).with_suffix(".elf")
-            path.write_bytes(data)
-            if builds.digest(path) != Image.load(path.with_suffix(".bin")).elf_sha256:
-                path.unlink()
+            if hashlib.sha256(data).hexdigest() != Image.load(path.with_suffix(".bin")).elf_sha256:
                 raise EspetError("the ELF file belongs to another build than the image")
+            path.write_bytes(data)
             return {}
-        id = uuid.uuid4().hex
+        id = hashlib.sha256(data).hexdigest()[:32]  # so that choosing a file again does not store it again
         path = self.folder / f"{id}.bin"
         path.write_bytes(data)
         try:
-            return {"upload": id, **self.image({"upload": id})}
+            found = {"upload": id, **self.image({"upload": id})}
         except EspetError:
             path.unlink()
             raise
+        for old in sorted(self.folder.glob("*.bin"), key=lambda p: p.stat().st_mtime, reverse=True)[KEEP_UPLOADS:]:
+            for p in (old, old.with_suffix(".elf")):
+                p.unlink(missing_ok=True)
+        return found
 
     def _image(self, body: dict) -> Path:
-        if id := body.get("upload"):
+        if id := text(body, "upload"):
             path = self.folder / f"{id}.bin"
             if not re.fullmatch(r"[0-9a-f]{32}", id) or not path.exists():
                 raise EspetError("the uploaded image is gone. Choose the file again")
             return path
-        path = Path(body.get("path") or "").expanduser()
+        try:
+            path = Path(text(body, "path")).expanduser()
+        except RuntimeError:
+            path = Path()  # no such user
         if not path.is_absolute() or not path.is_file():
             raise EspetError("give the full path of a .bin file on this PC")
         return path
@@ -367,7 +424,7 @@ class Backend:
         return results
 
     def release(self, body: dict) -> dict:
-        url = body.get("url")
+        url, host, port = text(body, "url"), text(body, "host"), int(number(body, "port", 65535))
 
         def work(job: Job) -> None:
             image, cfg = self._load(body, job), settings.load()
@@ -377,9 +434,8 @@ class Backend:
                     job.note(f"Announced {image.project} {image.version}")
                     return
                 name = plain(f"{image.project}-{image.version}.bin")
-                with rel.Server(image, name, int(body.get("port") or 0), job.note) as server:
-                    host = body.get("host") or rel.local_address(cfg.mqtt.host)
-                    address = f"http://{host}:{server.port}{server.path}"
+                with rel.Server(image, name, port, job.note) as server:
+                    address = f"http://{host or rel.local_address(cfg.mqtt.host)}:{server.port}{server.path}"
                     try:
                         rel.announce(b, image.project, image, address)
                         job.note(f"Announced {image.project} {image.version} at {address}")
@@ -401,13 +457,15 @@ class Backend:
 
     def setup(self, body: dict) -> dict:
         cfg = settings.load()
-        ssid, password = body.get("ssid"), body.get("password")
+        ssid, password = text(body, "ssid"), text(body, "password")
         if ssid and ssid != cfg.wifi.ssid:
             cfg.wifi.ssid, cfg.wifi.password = ssid, ""  # the saved one belongs to the other network
         if password:
             cfg.wifi.password = password
-        extra = {"name": body["name"]} if body.get("name") else {}
-        port, targets = body.get("port"), body.get("targets") or []
+        extra = {"name": text(body, "name")} if body.get("name") else {}
+        port, targets, ap_password = text(body, "port"), body.get("targets") or [], text(body, "ap_password")
+        if not isinstance(targets, list) or not all(isinstance(t, str) for t in targets):
+            raise EspetError("targets must be a list of names")
         if bool(port) == bool(targets):
             raise EspetError("choose a serial port, or at least one device in setup mode")
         if extra and len(targets) > 1:
@@ -418,7 +476,7 @@ class Backend:
 
         def one(target: str, job: Job) -> prov.Result:
             if not port:
-                return prov.over_ap(target, cfg, extra, body.get("ap_password") or "", job.note)
+                return prov.over_ap(target, cfg, extra, ap_password, job.note)
             with self._ports[target]:
                 return prov.over_cable(target, cfg, extra, job.note)
 
@@ -438,40 +496,48 @@ class Backend:
         return self._start(f"Setup of {port or ', '.join(targets)}", work)
 
     def defaults(self, q: dict) -> dict:
-        s = settings.load()
+        # The form edits what is saved. Setup uses the environment as well.
+        s = settings.load(use_env="saved" not in q)
         out = {k: {f: v for f, v in d.items() if f != "password"} | {"password_set": bool(d["password"])} for k, d in asdict(s).items()}
         return {**out, "path": str(settings.path()), "overridden": settings.overridden()}
 
     def set_defaults(self, body: dict) -> dict:
-        s = settings.load()
-        wifi, mqtt = body["wifi"], body["mqtt"]
+        # Load only the saved file so environment-variable secrets are never copied to disk.
+        s = settings.load(use_env=False)
+        wifi, mqtt = group(body, "wifi"), group(body, "mqtt")
+        ssid, host, user = text(wifi, "ssid", True), text(mqtt, "host", True), text(mqtt, "user", True)
         # An empty password keeps the saved one, unless it was for something else.
-        if wifi["ssid"] != s.wifi.ssid:
+        if ssid != s.wifi.ssid:
             s.wifi.password = ""
-        if (mqtt["host"], mqtt["user"]) != (s.mqtt.host, s.mqtt.user):
+        if (host, user) != (s.mqtt.host, s.mqtt.user):
             s.mqtt.password = ""
-        s.wifi.ssid, s.wifi.password = wifi["ssid"], wifi.get("password") or s.wifi.password
-        s.mqtt.host, s.mqtt.user, s.mqtt.password = mqtt["host"], mqtt["user"], mqtt.get("password") or s.mqtt.password
-        s.mqtt.port, s.mqtt.tls = int(mqtt["port"] or 0), bool(mqtt["tls"])
+        s.wifi.ssid, s.wifi.password = ssid, text(wifi, "password") or s.wifi.password
+        s.mqtt.host, s.mqtt.user, s.mqtt.password = host, user, text(mqtt, "password") or s.mqtt.password
+        s.mqtt.port, s.mqtt.tls = int(number(mqtt, "port", 65535)), bool(mqtt.get("tls"))
         settings.save(s)
-        return self.defaults({})
+        return self.defaults({"saved": "1"})
 
     # ----------------------------------------------------------------- jobs
 
     def _start(self, title: str, work: Callable[[Job], Any], stoppable: bool = False) -> dict:
         job = Job(title, work, stoppable)
-        self.jobs[job.id] = job
-        for old in [j.id for j in list(self.jobs.values()) if j.state != "running"][:-KEEP_JOBS]:
-            self.jobs.pop(old, None)
+        with self._lock:
+            self.jobs[job.id] = job
+            for old in [j.id for j in self.jobs.values() if j.state != "running"][:-KEEP_JOBS]:
+                self.jobs.pop(old, None)
         return {"job": job.id}
 
     def _job(self, id: str) -> Job:
-        if not (job := self.jobs.get(id)):
+        with self._lock:
+            job = self.jobs.get(id)
+        if not job:
             raise EspetError("no such job")
         return job
 
     def list_jobs(self, q: dict) -> list[dict]:
-        return [j.as_dict() for j in list(self.jobs.values())]
+        with self._lock:
+            jobs = list(self.jobs.values())
+        return [j.as_dict() for j in jobs]
 
     def job_result(self, q: dict, id: str) -> Any:
         return self._job(id).result
@@ -486,9 +552,13 @@ class Backend:
         return {}
 
     def forget_job(self, q: dict, id: str) -> dict:
-        if self._job(id).state == "running":
-            raise EspetError("the job is still running")
-        self.jobs.pop(id, None)
+        with self._lock:
+            job = self.jobs.get(id)
+            if not job:
+                raise EspetError("no such job")
+            if job.state == "running":
+                raise EspetError("the job is still running")
+            self.jobs.pop(id, None)
         return {}
 
 
@@ -581,7 +651,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(404, {"error": "not found"})
         if self.headers.get("X-Espet") != "1":
             return self._json(403, {"error": "missing X-Espet header"})
-        size = int(self.headers.get("Content-Length") or 0)
+        length = self.headers.get("Content-Length") or "0"
+        if not length.isascii() or not length.isdigit():
+            self.close_connection = True  # there is no telling where the next request starts
+            return self._json(400, {"error": "bad Content-Length"})
+        size = int(length[:20])
         if not 0 <= size <= MAX_BODY:
             return self._json(413, {"error": "too large"})
         body = self.rfile.read(size)

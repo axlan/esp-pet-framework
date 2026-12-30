@@ -43,3 +43,8 @@ this chip, and nothing has been run on a C3.
 11. **Strongest access point.** With two access points of the same name, the device
     must join the nearer one. Then set it up again from a phone, which must stay on
     the setup network meanwhile. Not run yet.
+12. **Time of an update.** Install a build, a second one, and then a third that differs
+    little from the first, and compare the time until "Uploaded". On an ESP32 with a
+    good signal: 8.7 s for the whole image of 987 KB, 6.3 s for 496 KB of changed
+    sectors, 1.4 s for 16 KB. Bad WiFi makes the difference larger: 38 to 133 s for
+    a whole image, 2 to 12 s for 16 KB.

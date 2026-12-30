@@ -11,7 +11,7 @@ from time import monotonic, sleep
 
 from .device import Device
 from .elf import Elf, variable
-from .errors import EspetError, Rejected
+from .errors import EspetError, NoElf, NotFound, Rejected
 from .log import finish
 
 VALUE, BEGIN, END, LINE, RENAME, SWITCH = range(6)
@@ -44,11 +44,17 @@ def _names(table: bytes) -> list[str]:
 
 
 class Decoder:
-    """Reads one of a device's rings. `find` gives the ELF file of a build, by its ID.
-    It is asked again when the device has restarted, as that may be for an update."""
+    """Reads one of a device's rings.
 
-    def __init__(self, find: Callable[[str], Elf]):
+    `find` gives the ELF file of a build, by its ID. It is asked when a record needs
+    that, and again after a restart, as that may be for an update. If it returns None,
+    log lines are shown as raw data, and trace points are an error."""
+
+    def __init__(self, find: Callable[[str], Elf | None]):
         self.find = find
+        self.build = ""
+        self.firmware: Elf | None = None
+        self.asked = False  # for the ELF file
         self.boot: int | None = None
         self.end = 0  # position up to which records were received
         self.head = 0  # and up to which the device had some at that time
@@ -61,9 +67,11 @@ class Decoder:
     def cursor(self) -> str:
         return "" if self.boot is None else f"{self.boot:08x}-{self.end}"
 
-    def use(self, firmware: Elf) -> None:
-        self.firmware = firmware
-        self.points = firmware.section(".pet_trace_meta") or b""
+    def _elf(self) -> Elf | None:
+        if not self.asked:
+            self.firmware = self.find(self.build)
+            self.asked = True
+        return self.firmware
 
     def part(self, data: bytes) -> tuple[list[Event], bool]:
         """Events in a reply of the device, and whether there is more to get right away."""
@@ -71,23 +79,39 @@ class Decoder:
             raise EspetError("the device sends traces in another format. Use the espet of its framework version")
         _, boot, start, head, tail_time, build, tasks = PART.unpack_from(data)
         records = data[PART.size :]
+        before = dict(vars(self), lines=dict(self.lines))
+        try:
+            return self._part(records, boot, start, head, tail_time, build.hex(), _names(tasks))
+        except Exception:
+            vars(self).update(before)  # so that the same records come again, for example once there is an ELF file
+            raise
+
+    def _part(
+        self, records: bytes, boot: int, start: int, head: int, tail_time: int, build: str, names: list[str]
+    ) -> tuple[list[Event], bool]:
         if boot != self.boot or start != self.end:
             if boot == self.boot:
                 self.lost += (start - self.end) % 2**32
             else:
-                self.use(self.find(build.hex()))
+                self.build, self.firmware, self.asked = build, None, False
             self.boot, self.time, self.rest = boot, tail_time, b""
             self.lines.clear()
         self.end = (start + len(records)) % 2**32
         self.head = head
-        return list(self._records(records, _names(tasks))), self.end != head
+        return list(self._records(records, names)), self.end != head
 
     def read(self, get: Callable[[str], bytes]) -> list[Event]:
-        """All that is new. `get` is the device's log() or trace()."""
+        """All that is new. `get` is the device's log() or trace(). After a failure in
+        between, returns what there was before that. The next call fails, if it still does."""
         events: list[Event] = []
         last: int | None = None  # what comes in meanwhile is for the next time
         while last is None or 0 < (last - self.end) % 2**32 < 2**31:
-            new, more = self.part(get(self.cursor))
+            try:
+                new, more = self.part(get(self.cursor))
+            except EspetError:
+                if not events:
+                    raise
+                break
             events += new
             if last is None:
                 last = self.head
@@ -121,11 +145,14 @@ class Decoder:
 
     def _point(self, payload: bytes) -> tuple[str, str, str]:
         """Name, type and place of a trace point."""
+        if not (elf := self._elf()):
+            raise NoElf(self.build)
+        points = elf.section(".pet_trace_meta") or b""
         at = int.from_bytes(payload[:2], "little") * 4
-        if len(payload) < 2 or at + 4 > len(self.points):
+        if len(payload) < 2 or at + 4 > len(points):
             raise EspetError(DAMAGED)
-        line, kind = struct.unpack_from("<Hc", self.points, at)
-        file, name = self.points[at + 3 :].split(b"\0", 2)[:2]
+        line, kind = struct.unpack_from("<Hc", points, at)
+        file, name = points[at + 3 :].split(b"\0", 2)[:2]
         return name.decode(errors="replace"), kind.decode().strip("\0"), f"{file.decode(errors='replace')}:{line}"
 
     def _records(self, data: bytes, names: list[str]) -> Iterator[Event]:
@@ -144,7 +171,7 @@ class Decoder:
             if kind >= SWITCH:
                 yield Event(t, "switch", task, core=kind - SWITCH)
             elif kind == LINE:
-                text = self.lines.pop(number, "") + finish(payload, self.firmware)
+                text = self.lines.pop(number, "") + finish(payload, self._elf() if any(payload[:4]) else None)
                 if text.endswith("\n"):
                     yield Event(t, "log", task, value=text.rstrip("\n"))
                 else:
@@ -158,43 +185,61 @@ class Decoder:
 
 
 def follow(
-    dev: Device, find: Callable[[str], Elf], seconds: float, stopped: Callable[[], bool] = lambda: False
+    dev: Device,
+    find: Callable[[str], Elf | None],
+    seconds: float,
+    stopped: Callable[[], bool] = lambda: False,
+    status: Callable[[str], None] = lambda _: None,
 ) -> Iterator[tuple[list[Event], int]]:
     """What the device has now, and then what it records in the next `seconds`,
-    together with its log. Also how many bytes were missed so far."""
+    together with its log. Also how many bytes were missed so far.
+
+    Once it has answered, the device may be away for a while."""
     end = monotonic() + seconds
     trace, log = Decoder(find), Decoder(find)
-    logs = True
+    sources = {"trace": (trace, dev.trace), "log": (log, dev.log)}
+    met, away = False, False
     while True:
         last = stopped() or monotonic() >= end
+        new: list[Event] = []
         try:
-            new = log.read(dev.log) if logs else []
-        except Rejected as e:
-            if e.status != 404:
+            for name, (decoder, get) in list(sources.items()):
+                try:
+                    new += decoder.read(get)
+                except Rejected as e:
+                    if e.status != 404:
+                        raise
+                    del sources[name]  # compiled out
+                    if name == "trace":
+                        status(f"note: {NO_TRACE}")
+            if not sources:
+                raise EspetError(NO_TRACE)
+            met = True
+            if away:
+                status("... connected again")
+            away = False
+        except NotFound as e:
+            if not met and not new:
                 raise
-            new, logs = [], False  # CONFIG_PET_LOG=n
-        new += read_trace(trace, dev)
+            if not away:
+                status(f"... {e}")
+            met = away = True
         yield sorted(new, key=lambda e: e.time), trace.lost + log.lost
         if last:
             return
-        sleep(0.1)
+        sleep(0.5 if away else 0.1)
 
 
-def read_trace(decoder: Decoder, dev: Device) -> list[Event]:
-    return _explain(lambda: decoder.read(dev.trace), "records no traces", "PET_TRACE")
+NO_TRACE = "this firmware records no traces. It needs CONFIG_PET_TRACE=y"
 
 
 def read_log(decoder: Decoder, dev: Device) -> list[Event]:
-    return _explain(lambda: decoder.read(dev.log), "keeps no log", "PET_LOG")
-
-
-def _explain(read: Callable[[], list[Event]], what: str, option: str) -> list[Event]:
     try:
-        return read()
+        return decoder.read(dev.log)
     except Rejected as e:
         if e.status != 404:
             raise
-        raise EspetError(f"this firmware {what}. It needs CONFIG_{option}=y") from e
+        raise EspetError("this firmware keeps no log. It needs CONFIG_PET_LOG=y") from e
 
 
 def text(events: list[Event]) -> str:
@@ -207,7 +252,6 @@ def _from_dump(firmware: Elf, dump: Elf, name: str) -> list[Event] | None:
         return None
     names, data = records[: TASKS * NAME], records[TASKS * NAME :]
     decoder = Decoder(lambda _: firmware)
-    decoder.use(firmware)
     head, tail, decoder.time, _ = RING.unpack_from(data)
     ring = data[RING.size :]
     size = 1 << (len(ring).bit_length() - 1)  # without padding
@@ -227,10 +271,10 @@ def log_from_dump(firmware: bytes, dump: bytes) -> list[Event]:
 def from_dump(firmware: bytes, dump: bytes) -> list[Event]:
     """What was recorded before a crash, with the log."""
     elf, core = Elf(firmware), Elf(dump)
-    events = _from_dump(elf, core, "pet_trace_records")
-    if events is None:
-        raise EspetError("the core dump has no trace")
-    return sorted(events + (_from_dump(elf, core, "pet_log_records") or []), key=lambda e: e.time)
+    found = [_from_dump(elf, core, name) for name in ("pet_trace_records", "pet_log_records")]
+    if found == [None, None]:
+        raise EspetError("the core dump has neither a trace nor a log")
+    return sorted((e for events in found for e in events or []), key=lambda e: e.time)
 
 
 def save(events: list[Event], path: Path) -> None:

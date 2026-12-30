@@ -58,22 +58,24 @@ esp_err_t pet_crash_json(cJSON *out)
     return err;
 }
 
-void pet_crash_publish(void)
-{
-    char topic[80];
-    cJSON *o = cJSON_CreateObject();
-    // An empty message removes the retained one, also when the crash was erased
-    // while the broker was away.
-    if (pet_crash_json(o) == ESP_OK) pet_mqtt_publish_json("crash", o, true);
-    else pet_mqtt_publish(pet_topic(topic, sizeof(topic), "crash"), "", 0, 1, true);
-    cJSON_Delete(o);
-}
-
-esp_err_t pet_crash_clear(void)
+PET_HANDLER(cmd_clear)
 {
     esp_err_t err = esp_core_dump_image_erase();
     if (err != ESP_OK) return err;
     s_saved = false;
-    pet_crash_publish();
+    pet_signal(PET_SIGNAL_CRASH, NULL);
     return ESP_OK;
 }
+
+PET_HANDLER(cmd_info)
+{
+    esp_err_t err = pet_crash_json(result);
+    if (err == ESP_ERR_NOT_FOUND) cJSON_AddStringToObject(result, "error", "no crash saved");
+    return err;
+}
+
+static const pet_command_t COMMANDS[] = {
+    PET_CMD("crash-info", "Show where the last crash was", cmd_info),
+    PET_CMD("clear-coredump", "Erase the saved core dump", cmd_clear),
+};
+const pet_feature_t pet_feature_crash = {PET_COMMANDS(COMMANDS)};

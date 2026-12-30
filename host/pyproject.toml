@@ -12,7 +12,7 @@ gui = ["espet-gui"]
 espet = "espet.cli:main"
 
 [dependency-groups]
-dev = ["espet-gui", "pytest>=8", "pytest-xdist>=3"]
+dev = ["espet-gui", "pytest>=8", "pytest-timeout>=2", "pytest-xdist>=3"]
 
 [tool.uv.workspace]
 members = ["gui"]
@@ -31,3 +31,4 @@ packages = ["src/espet"]
 [tool.pytest.ini_options]
 testpaths = ["tests", "gui/tests"]
 pythonpath = ["tests"]
+timeout = 60

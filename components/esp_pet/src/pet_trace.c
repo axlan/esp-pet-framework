@@ -44,14 +44,18 @@ void IRAM_ATTR pet_trace_switched_in(void)
 }
 #endif
 
-void pet_trace_configure(void)
-{
-#if CONFIG_PET_TRACE_TASKS
-    s_switches = pet_get_bool("trace_tasks");
-#endif
-}
-
 size_t pet_trace_read(bool more, uint32_t from, pet_record_part_t *out, size_t room)
 {
     return pet_record_read(&s_recorder, more, from, out, room);
 }
+
+#if CONFIG_PET_TRACE_TASKS
+static void configure(void) { s_switches = pet_get_bool("trace_tasks"); }
+static void changed(const char *key) { configure(); }
+
+static const pet_setting_t SETTINGS[] = {
+    {.key = "trace_tasks", .type = PET_BOOL, .help = "Record task switches in traces", .def = "true", .on_change = changed},
+};
+_Static_assert(sizeof(SETTINGS) / sizeof(SETTINGS[0]) == PET_TRACE_SETTINGS, "update PET_TRACE_SETTINGS");
+const pet_feature_t pet_feature_trace = {PET_SETTINGS(SETTINGS), .init = configure};
+#endif

@@ -60,19 +60,32 @@ def _active_wifi() -> str | None:
     return None
 
 
+def _profiles(ssid: str) -> set[str]:
+    """Saved connections that NetworkManager would name after this network. It adds a number if the name is taken."""
+    found = (_fields(line) for line in _nmcli("-t", "-f", "UUID,NAME", "con", "show").splitlines())
+    return {uuid for uuid, name in found if re.fullmatch(re.escape(ssid) + r"( \d+)?", name)}
+
+
 @contextmanager
 def joined(ssid: str, password: str = "") -> Iterator[str]:
     """Joins a setup access point, and returns to the previous network after."""
     if not available():
         raise NotFound("this needs nmcli (NetworkManager)")
-    previous = _active_wifi()
+    previous, there = _active_wifi(), _profiles(ssid)
     try:
         _nmcli("dev", "wifi", "connect", ssid, *(["password", password] if password else []))
         yield ADDRESS
     finally:
-        for args in (["con", "delete", "id", ssid], ["con", "up", "uuid", previous] if previous else None):
-            if args:
-                try:
-                    _nmcli(*args)
-                except EspetError:
-                    pass
+        for args in _undo(ssid, there, previous):
+            try:
+                _nmcli(*args)
+            except EspetError:
+                pass
+
+
+def _undo(ssid: str, there: set[str], previous: str | None) -> list[list[str]]:
+    try:
+        new = _profiles(ssid) - there  # not one that the user had saved
+    except EspetError:
+        new = set()
+    return [["con", "delete", "uuid", uuid] for uuid in new] + ([["con", "up", "uuid", previous]] if previous else [])

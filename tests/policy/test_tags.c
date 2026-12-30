@@ -34,10 +34,19 @@ static void finds_a_tag(void)
     CHECK(log_tags_find("ab=info", "a") == LOG_TAGS_END && log_tags_find("", "*") == LOG_TAGS_END);
 }
 
+static void levels(void)
+{
+    CHECK(log_line_level("E (%lu) %s: x") == 1);
+    CHECK(log_line_level("\033[0;33mW (12) wifi: x") == 2);
+    CHECK(log_line_level("V (1) a: b") == 5);
+    CHECK(!log_line_level("Error (1)") && !log_line_level("") && !log_line_level("\033[0") && !log_line_level("I "));
+}
+
 int main(void)
 {
     RUN(reads_entries);
     RUN(goes_on_after_mistakes);
     RUN(finds_a_tag);
+    RUN(levels);
     return 0;
 }

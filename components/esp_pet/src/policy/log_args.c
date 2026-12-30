@@ -120,15 +120,3 @@ size_t log_args_pack(uint8_t *out, size_t room, const char *flash, const char *f
     }
     return o.at - out;
 }
-
-int log_line_level(const char *line)
-{
-    if (line[0] == '\033') {
-        line = strchr(line, 'm');
-        if (!line) return 0;
-        line++;
-    }
-    static const char LETTERS[] = "EWIDV";
-    const char *l = line[0] ? strchr(LETTERS, line[0]) : NULL;
-    return l && line[1] == ' ' && line[2] == '(' ? (int)(l - LETTERS) + 1 : 0;
-}

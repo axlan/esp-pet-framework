@@ -20,7 +20,3 @@ enum { LOG_CUT = 254, LOG_FLASH = 255 };
 // elsewhere, or has something rare such as %n, %Lf, %ls or %1$d.
 size_t log_args_pack(uint8_t *out, size_t room, const char *flash, const char *flash_end,
                      const char *format, va_list args);
-
-// 1 (error) to 5 (verbose), from the start of an ESP-IDF log line or its format
-// string. 0 if it does not look like one.
-int log_line_level(const char *line);

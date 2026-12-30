@@ -75,11 +75,14 @@ def _one(m: re.Match, args: _Args) -> str:
     return f"%{flags}{width}{limit}{kind}" % value
 
 
-def finish(payload: bytes, firmware: Elf) -> str:
-    """The text of a line, or of a part of one, from the payload of its record."""
+def finish(payload: bytes, firmware: Elf | None) -> str:
+    """The text of a line, or of a part of one, from the payload of its record. Without
+    the ELF file, what there is of a line that needs it."""
     address = int.from_bytes(payload[:4], "little")
     if not address:
         return COLOR.sub("", payload[4:].decode(errors="replace"))
+    if not firmware:
+        return f"<{address:#x}> {payload[4:].hex(' ')}".rstrip() + "\n"
     form = firmware.string(address)
     if form is None:
         return f"<no text at {address:#x} in the ELF file>\n"

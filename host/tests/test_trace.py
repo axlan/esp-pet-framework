@@ -5,8 +5,8 @@ import pytest
 from fake import part, record
 from test_cli import clean, dev, run  # noqa: F401  (fixtures)
 
-from espet import trace
-from espet.errors import Rejected
+from espet import cli, trace
+from espet.errors import NoAnswer, NoElf, NotFound, Rejected
 from espet.trace import BEGIN, END, LINE, RENAME, SWITCH, VALUE, Decoder
 
 
@@ -78,9 +78,14 @@ def test_perfetto_file(tmp_path):
 def test_an_update_needs_another_elf_file():
     asked = []
     d = Decoder(lambda build: asked.append(build) or Firmware())
-    d.part(part(0, b"", build="11" * 8))
-    d.part(part(0, record(BEGIN, 0, 1, WORK), build="11" * 8))
-    d.part(part(0, b"", boot=2, build="22" * 8))
+    text = record(LINE, 0, 1, bytes(4) + b"x\n")
+    work = record(BEGIN, 0, 1, WORK)
+    d.part(part(0, text + record(SWITCH, 0, 1), build="11" * 8))
+    assert not asked  # nothing needed it
+    at = d.end
+    d.part(part(at, work, build="11" * 8))
+    d.part(part(at + len(work), work, build="11" * 8))
+    d.part(part(0, work, boot=2, build="22" * 8))
     assert asked == ["11" * 8, "22" * 8]
 
 
@@ -102,7 +107,77 @@ def test_log_lines_are_part_of_a_trace():
     assert [e.kind for e in events] == ["begin", "end"]
 
 
-def test_trace_needs_the_elf_file(monkeypatch, capsys, dev):  # noqa: F811
+def test_records_come_again_once_there_is_an_elf_file():
+    found = [None, Firmware()]
+    d = Decoder(lambda build: found.pop(0))
+    d.part(part(0, record(LINE, 0, 5, bytes(4) + b"half a ")))
+    at = d.end
+    data = record(LINE, 0, 5, bytes(4) + b"line\n") + record(BEGIN, 0, 5, WORK)
+    with pytest.raises(NoElf):
+        d.part(part(at, data))
+    assert d.end == at
+    events, _ = d.part(part(at, data))
+    assert [(e.kind, e.value, e.time) for e in events] == [("log", "half a line", 10 / 1e6), ("begin", None, 15 / 1e6)]
+
+
+class Away:
+    """Answers, is away twice, and has restarted."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
+    def trace(self, cursor):
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def log(self, cursor):
+        raise Rejected("nothing here", 404)
+
+
+def test_a_trace_goes_on_after_the_device_was_away(monkeypatch):
+    work, said = record(BEGIN, 0, 1, WORK), []
+    dev = Away(part(0, work), NoAnswer("no answer"), NotFound("cannot reach it"), part(0, work, boot=2))  # noqa: F811
+    monkeypatch.setattr(trace, "sleep", lambda s: None)
+    events = [e for new, _ in trace.follow(dev, lambda b: Firmware(), 60, lambda: len(dev.replies) == 1, said.append) for e in new]
+    assert len(events) == 2 and said == ["... no answer", "... connected again"]
+
+
+def test_a_device_that_never_answered_is_an_error():
+    with pytest.raises(NotFound):
+        next(trace.follow(Away(NotFound("no")), lambda b: Firmware(), 0))
+
+
+def test_firmware_without_traces(monkeypatch):
+    class LogOnly(Away):
+        def log(self, cursor):
+            return part(0, record(LINE, 0, 20, bytes(4) + b"I (1) a: b\n"))
+
+    said = []
+    ((events, _),) = trace.follow(LogOnly(Rejected("no", 404)), lambda b: None, 0, status=said.append)
+    assert [e.value for e in events] == ["I (1) a: b"] and "CONFIG_PET_TRACE" in said[0]
+    with pytest.raises(trace.EspetError, match="CONFIG_PET_TRACE"):
+        next(trace.follow(Away(Rejected("no", 404)), lambda b: None, 0))
+
+
+def test_what_was_recorded_before_a_failure_is_saved(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
+    away = Away(part(0, record(SWITCH, 0, 1)), b"junk")
+    monkeypatch.setattr(cli, "connect", lambda name: away)
+    monkeypatch.setattr(trace, "sleep", lambda s: None)
+    file = tmp_path / "t.json"
+    code, out, err = run(monkeypatch, capsys, "trace", "x", "--seconds", "5", "-o", str(file))
+    assert code == 1 and "another format" in err and "Wrote 1 events" in out and file.exists()
+
+
+def test_trace_points_need_the_elf_file(monkeypatch, capsys, dev):  # noqa: F811
+    monkeypatch.setattr(cli, "connect", lambda name: Away(part(0, record(BEGIN, 0, 1, WORK))))
     code, _, err = run(monkeypatch, capsys, "trace", dev.host)
     assert code == 1 and "--elf" in err
     assert run(monkeypatch, capsys, "trace", dev.host, "--crash", "--seconds", "1")[0] == 1

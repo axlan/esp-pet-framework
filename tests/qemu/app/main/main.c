@@ -38,7 +38,24 @@ static const pet_setting_t LEVEL = {
     .key = "level", .type = PET_INT, .help = "A number", .def = "7", .min = 0, .max = 100,
 };
 static const pet_setting_t BIG = {.key = "big", .type = PET_INT, .help = "A large number", .def = "0"};
-static const pet_setting_t LABEL = {.key = "label", .type = PET_STRING, .help = "Text", .def = "none"};
+// The label "restart" acts like a setting that needs a restart, in an app that saves something before it.
+static bool restart_wanted(void)
+{
+    char label[16];
+    pet_get_string("label", label, sizeof(label));
+    return !strcmp(label, "restart");
+}
+static void label_changed(const char *key)
+{
+    if (restart_wanted()) pet_restart(3000);
+}
+static void on_restarting(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (restart_wanted()) pet_set("big", "77");
+}
+static const pet_setting_t LABEL = {
+    .key = "label", .type = PET_STRING, .help = "Text", .def = "none", .on_change = label_changed,
+};
 static const pet_setting_t CRASH_AT_START = {
     .key = "crash_at_start", .type = PET_BOOL, .help = "Crash when the app starts", .def = "false",
 };
@@ -205,4 +222,5 @@ void app_main(void)
     pet_config_t cfg = PET_DEFAULTS("pet-test", NULL);
     cfg.app_start = app_start;
     ESP_ERROR_CHECK(pet_start(&cfg));
+    ESP_ERROR_CHECK(esp_event_handler_register(PET_EVENT, PET_EVENT_RESTARTING, on_restarting, NULL));
 }

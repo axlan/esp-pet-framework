@@ -9,7 +9,9 @@ from pathlib import Path
 from .errors import EspetError
 
 DESC = 32  # image header (24) + first segment header (8)
-CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6", 16: "esp32h2", 18: "esp32p4", 23: "esp32c5"}
+CHIPS = {0: "esp32", 2: "esp32s2", 5: "esp32c3", 9: "esp32s3", 12: "esp32c2", 13: "esp32c6", 16: "esp32h2", 18: "esp32p4",
+         20: "esp32c61", 23: "esp32c5",
+         25: "esp32h21", 28: "esp32h4", 32: "esp32s31"}  # fmt: skip
 
 
 @dataclass

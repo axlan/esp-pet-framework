@@ -27,7 +27,7 @@ Needs Docker and [uv](https://docs.astral.sh/uv/). ESP-IDF 5.5 to 6.1 also
 works directly, with `idf.py` in place of `scripts/idf.sh`.
 
 ```sh
-uv tool install './host[gui]'                  # or ./host, without the web page
+uv tool install './host[gui]'                  # or ./host, for only the command line
 espet init                                     # save your WiFi and broker once
 
 scripts/idf.sh examples/idf_basic build
@@ -39,6 +39,8 @@ espet find
 `--port` needs firmware with `CONFIG_PET_SERIAL=y`, as in this example. Without
 `--port`, `espet setup` joins the device's own setup network, for which the PC
 needs WiFi and NetworkManager (`nmcli`). A phone works too, as described below.
+
+With pip, the web page is a second package: `pip install ./host ./host/gui`.
 
 `scripts/idf.sh` also takes a project outside this repository, such as `../my-project`.
 
@@ -106,6 +108,50 @@ Add your own HTTP routes to `pet_http_server()` in `app_start`. `/` leads to the
 The server handles one request at a time. A route that never returns would cut off updates too, so the device
 restarts after 2 minutes of that (`CONFIG_PET_HTTP_STUCK_S`).
 
+### Leaving parts out
+
+These Kconfig options, under *ESP Pet framework*, are all on unless noted. An app that
+uses a part still compiles without it: the functions then return `ESP_ERR_NOT_SUPPORTED`.
+
+| Option | Without it |
+|---|---|
+| `CONFIG_PET_MQTT` | No MQTT, and so no Home Assistant |
+| `CONFIG_PET_HA` | MQTT without Home Assistant discovery |
+| `CONFIG_PET_OTA_SECTORS` | `espet ota` always sends whole images |
+| `CONFIG_PET_OTA_PULL` | No `espet release`, and no `update` command |
+| `CONFIG_PET_LOG` | No `espet log` |
+| `CONFIG_PET_LOG_DEFERRED` | The log is kept as text. It needs no ELF file, but takes more of the buffer, the network and the time of the task that logs |
+| `CONFIG_PET_TRACE` (off) | Trace points compile to nothing |
+| `CONFIG_PET_SERIAL` (off) | No commands over a cable |
+
+### Faster updates
+
+`espet ota` sends only the 4 KB sectors that changed. But one longer string moves most
+of what the linker puts behind it, and all code that refers to that changes too. While
+developing, you can have your app linked last, with room to grow. Add this to the
+project's `CMakeLists.txt`, after `project()`:
+
+```cmake
+include(<path to>/components/esp_pet/app_last.cmake)
+```
+
+It is off by default, because it takes up to 70 KB of flash. What changed in
+`examples/idf_basic`, an image of about 1 MB:
+
+| Change | Normal | App strings kept apart | App linked last | Both, as in the file |
+|---|---|---|---|---|
+| A number | 12 KB | 12 KB | 12 KB | 12 KB |
+| A longer text | 496 KB | 420 KB | 448 KB | 16 KB |
+| One more log line | 976 KB | 908 KB | 452 KB | 20 KB |
+| 60 more functions | 988 KB | 916 KB | 516 KB | 132 KB |
+| A log line in the framework | 980 KB | 980 KB | 948 KB | 948 KB |
+
+Keeping the strings apart is the compiler option `-fno-merge-constants`. It does little
+alone, because the app's code and constants still move everything behind them.
+
+On an ESP32 with a good signal, sending 16 KB takes 1.4 s, 496 KB 6.3 s, and the whole
+image 8.7 s. The restart and the check of the new firmware come on top.
+
 ### Tracing
 
 With `CONFIG_PET_TRACE=y`, an app can record values and durations with exact times:
@@ -123,7 +169,8 @@ for [ui.perfetto.dev](https://ui.perfetto.dev), which draws them together with t
 that ran on each core. `--crash` shows what led to the last crash.
 
 This works in C, C++ and interrupts. Names stay in the ELF file and take no room on
-the device, so `espet` needs that file: see `crash` below. Without the option, trace
+the device, so `espet` needs that file: see `crash` below. A device that is away for a moment, for
+example because it restarts, does not end a trace. Without the option, trace
 points compile to nothing.
 
 Task switches fill the buffer (`CONFIG_PET_TRACE_SIZE`) fastest. The setting
@@ -187,7 +234,7 @@ to open setup, 10 s to erase everything.
 
 ## Web page
 
-This is optional: `uv tool install './host[gui]'` installs it with `espet`. Its code is in `host/gui`.
+This is optional: the `gui` in `uv tool install './host[gui]'` installs it with `espet`. Its code is in `host/gui`.
 
 ```sh
 espet gui
@@ -223,32 +270,33 @@ this only on a network you trust. From another PC, forwarding the port is safer:
 
 - A device can be named by any unique part of its ID, by address, or by serial
   port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`, `log`,
-  `trace`, `crash --full` and `config schema` works over a cable.
+  `trace` and `crash --full` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
 - `crash` needs the ELF file of the firmware that crashed. `ota` and `release` keep a
-  copy in `~/.local/share/espet/builds`: the last 30 per project, and those that a
+  copy of it, and of the image, in `~/.local/share/espet/builds`: the last 30 per project, and those that a
   device ran when `espet` last asked it. For firmware flashed over USB, run `espet info`
   in the project's folder before you build again, or use `--elf build/my-lamp.elf`. It
-  runs the tools of an activated ESP-IDF, or else those in the Docker image.
+  runs the tools of an activated ESP-IDF, or else those in the Docker image, which it
+  does not download by itself.
 - To share these files between PCs, or back them up, set `ESPET_BUILDS` to a folder on
   a network drive. Keep it private: ELF files contain any password compiled in.
   `devices` in there lists what is in use. Delete the file of a device that is gone.
 - `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`), about 150 lines. To
   make it reach further back, keep only warnings with `espet config set <device>
   log_esp=2`. The device keeps numbers and addresses instead of text, so `log` needs
-  the ELF file of the firmware, like `crash`.
+  the ELF file of the firmware, like `crash`. Without that file it shows the raw data.
+  With `CONFIG_PET_LOG_DEFERRED=n` the device keeps text.
 - A task that logs waits while the line goes out on the serial console, about 5 ms.
   Keeping it for `log` takes a small part of that. `log_console=2` shows only
   warnings on the console, and `log_console=0` nothing.
 - `cmd` uses HTTP, and falls back to MQTT if it cannot connect. `--via` picks one.
-- `ota` sends only the 4 KB sectors that the device does not have yet. The app is
-  linked behind the framework, so a change of the app is usually small. The app is
-  `main` and all in the project's `components` folder. The first update of the app
-  after one of the framework sends little too, but rewrites most of the slot.
-  `release` always sends the whole image. So released firmware can do without:
-  `CONFIG_PET_OTA_CHANGED=n` saves the flash that this layout takes, up to 70 KB,
-  and `ota` then sends whole images as well.
+- `ota` sends only the 4 KB sectors that are different from what is in the slot that it
+  updates, and the device keeps the rest. That slot has the firmware from before the
+  running one. `espet` has the image of it if it installed it, or found it in the
+  current folder. In any other case, and if the result fails the device's check, it
+  sends the whole image. [Faster updates](#faster-updates) has a way to make it send less.
+  `release` always offers the whole image.
 - `release --serve` gives devices this PC's address. If it picks the wrong one,
   set it with `--host`.
 - `setup` without `--port` takes this PC off its own WiFi for a moment, and puts
@@ -307,12 +355,11 @@ HTTP, under `/api/pet/`. Every request except GET needs the header `X-Pet: 1`.
 | Request | |
 |---|---|
 | `GET info`, `schema`, `config`, `coredump` | |
-| `GET log`, `trace` | Log lines and recorded events, for `espet`, which has the text from the ELF file |
+| `GET log`, `trace` | Log lines and recorded events, in a format for `espet`. 404 if compiled out |
 | `PATCH config` | `{"key": value}`. `null` resets. All or nothing |
 | `POST cmd/<name>` | JSON arguments. Numbers and booleans may also be sent as text |
 | `POST ota` | Raw image. Optional `X-Pet-Sha256`, and `X-Pet-Force: 1` for another project's image |
-| `GET ota/hashes?count=N` | 8 bytes of the MD5 of each of the first N 4 KB sectors, of the running slot and then of the other one. Only with `CONFIG_PET_OTA_CHANGED` |
-| `POST ota` with `X-Pet-Size: <image size>` | Only what changed: two bytes per sector, low byte first (`0xfffe`: already in place, `0xffff`: sent, else the sector of the running slot to copy), then the sent sectors, the last one filled up with `0xff` |
+| `POST ota` with `X-Pet-Base` and `X-Pet-Size: <image size>` | Only what is different from the image in the other slot. `X-Pet-Base` is its `other_elf_sha256` in `info`. One bit per 4 KB sector of the new image, lowest first, then the sectors with a 1, the last one filled up with `0xff`. The first sector has to be there |
 
 MQTT:
 
@@ -330,7 +377,7 @@ the line that starts with `@pet `. An optional `_id` is returned in it. This wor
 from any serial monitor. It costs about 16 KB of flash and 13 KB of RAM, and the
 app must not read the console port itself.
 
-`info`, `config-get` and `config-set` are commands too, so that MQTT and serial can
+`info`, `schema`, `config-get` and `config-set` are commands too, so that MQTT and serial can
 do what HTTP does.
 
 mDNS: `_esp-pet._tcp`.
@@ -366,6 +413,8 @@ There is **no login**. Use it only on a network you trust:
 - A confirmed firmware that crashes *before* `pet_start()` needs a USB cable.
 - An existing project needs one USB flash, for the partition table.
 - Flash writes during an update briefly stall both cores.
+- JSON nests at most 20 levels deep, also where the app uses cJSON itself. More could
+  overflow a task's stack.
 - MQTT subscriptions last until restart. If a topic is a setting, call
   `pet_restart(3000)` in its `on_change`. A shorter delay can lose the reply on a
   slow link.
@@ -380,7 +429,12 @@ cmake -S tests/policy -B tests/policy/build && cmake --build tests/policy/build 
 uv run --project host pytest host/tests host/gui/tests
 
 # Real firmware in QEMU, driven by the real host tool. Takes several minutes
-scripts/idf.sh tests/qemu/app build && uv run --project host pytest tests/qemu -n 3
+scripts/idf.sh tests/qemu/app build
+scripts/idf.sh tests/qemu/app -B build/text -DSDKCONFIG=build/text/sdkconfig -DPET_VARIANT=text build
+uv run --project host pytest tests/qemu -n 3
+
+# Everything optional off, and the app linked last. This is only built
+scripts/idf.sh tests/variants build
 ```
 
 [`tests/hardware/README.md`](tests/hardware/README.md) lists what still needs a
