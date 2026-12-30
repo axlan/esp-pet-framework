@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+import uuid
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -66,7 +67,7 @@ def overridden() -> list[str]:
     return [var for var in ENV if var in os.environ]
 
 
-def load() -> Settings:
+def load(use_env: bool = True) -> Settings:
     s = Settings()
     if path().exists():
         data = tomllib.loads(path().read_text())
@@ -75,13 +76,14 @@ def load() -> Settings:
             for f in fields(section):
                 if f.name in data.get(name, {}):
                     setattr(section, f.name, data[name][f.name])
-    for var, (name, key) in ENV.items():
-        if (value := os.environ.get(var)) is not None:
-            if key == "port":
-                value = int(value or 0)
-            elif key == "tls":
-                value = value.lower() in ("1", "true", "yes", "on")
-            setattr(getattr(s, name), key, value)
+    if use_env:
+        for var, (name, key) in ENV.items():
+            if (value := os.environ.get(var)) is not None:
+                if key == "port":
+                    value = int(value or 0)
+                elif key == "tls":
+                    value = value.lower() in ("1", "true", "yes", "on")
+                setattr(getattr(s, name), key, value)
     return s
 
 
@@ -104,9 +106,12 @@ def save(s: Settings) -> Path:
     p = path()
     p.parent.mkdir(parents=True, exist_ok=True)
     # Holds passwords, so it is never readable by others, not even briefly.
-    tmp = p.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write("\n".join(lines))
-    tmp.replace(p)
+    tmp = p.parent / f".{p.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write("\n".join(lines))
+        tmp.replace(p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return p

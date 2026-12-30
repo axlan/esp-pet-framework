@@ -6,10 +6,11 @@ import itertools
 import json
 import re
 import time
+from typing import NoReturn
 
 import serial
 
-from .device import Device
+from .device import BaseDevice
 from .errors import EspetError, NoAnswer, NotFound, Rejected
 
 MARK = b"@pet "
@@ -21,7 +22,7 @@ def is_port(name: str) -> bool:
     return bool(re.match(r"/dev/|COM\d+$|\w+://", name))
 
 
-class SerialDevice(Device):
+class SerialDevice(BaseDevice):
     """The same as Device, but for firmware, the core dump, the log and traces."""
 
     def __init__(self, port: str, timeout: float = 15, baud: int = 115200):
@@ -119,5 +120,7 @@ class SerialDevice(Device):
     def set_config(self, values: dict) -> dict:
         return self.cmd("config-set", values)
 
-    def _request(self, method: str, path: str, **kw):
+    def _network_only(self, *_, **__) -> NoReturn:
         raise EspetError("this needs a network connection to the device, not a serial port")
+
+    coredump = log = trace = push = ota = _network_only

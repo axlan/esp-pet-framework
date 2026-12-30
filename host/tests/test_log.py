@@ -81,12 +81,24 @@ def test_without_the_elf_file():
     assert log.finish(i(0) + b"text\n", None) == "text\n"
 
 
-def test_constants_come_from_the_elf_file():
+def test_constants_come_from_the_elf_file(monkeypatch):
     elf, (form, tag) = firmware(b"%s: %.3s\n", b"wifi")
+    calls = 0
+    real_table = elf._table
+
+    def counted(*a):
+        nonlocal calls
+        calls += 1
+        return real_table(*a)
+
+    monkeypatch.setattr(elf, "_table", counted)
     assert log.finish(i(form) + b"\xff" + i(tag) + b"\xff" + i(tag), elf) == "wifi: wif\n"
     assert log.finish(i(form) + b"\xff" + i(1) + s(b""), elf) == "<0x1>: \n"
     assert "no text at 0x5" in log.finish(i(5), elf)
     assert log.finish(i(0) + b"\033[0;31mfinished %d\033[0m\n", elf) == "finished %d\n"
+    assert calls == 1  # program headers parsed once and cached
+    assert elf.section(".missing") is None and elf.section(".missing") is None
+    assert calls == 2  # section table parsed once and cached
 
 
 def test_lines_in_pieces():

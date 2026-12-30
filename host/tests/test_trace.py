@@ -126,6 +126,12 @@ class Away:
     def __init__(self, *replies):
         self.replies = list(replies)
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        pass
+
     def trace(self, cursor):
         reply = self.replies.pop(0)
         if isinstance(reply, Exception):

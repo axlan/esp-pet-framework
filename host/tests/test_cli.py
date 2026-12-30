@@ -175,10 +175,11 @@ def test_an_update_has_only_the_sectors_that_the_slot_lacks(update):
     assert device.changed_sectors(new.data, new.data[:5000]) == b"\3" + new.data[:5000].ljust(8192, b"\xff")
 
 
-def test_an_update_whose_answer_got_lost_still_counts(update):
+def test_an_update_whose_answer_got_lost_still_counts(update, monkeypatch):
     info, old, new = update
     before = {"chip": new.chip, "version": "1", "boot_id": "a", "ota": {"slot": "ota_0", "confirmed": True}}
     after = {"chip": new.chip, "version": "2", "boot_id": "b", "ota": {"slot": "ota_1", "confirmed": True}}
+    monkeypatch.setattr(device.time, "sleep", lambda s: None)
 
     class Loses(device.Device):
         def __init__(self, *infos):
@@ -191,10 +192,14 @@ def test_an_update_whose_answer_got_lost_still_counts(update):
         def push(self, *_):
             raise NoAnswer("timed out")
 
-    assert Loses(before, after).ota(new) == after
-    for now in (before, before | {"boot_id": "b"}):  # not restarted, or restarted during the upload
-        with pytest.raises(NoAnswer, match="timed out"):
-            Loses(before, now).ota(new)
+    # Still on the old boot for a moment (pet_restart(1000)) before restarting into the new slot.
+    assert Loses(before, before, after).ota(new) == after
+    # Rebooted straight back to the old slot -> classified as a rollback, not a network timeout.
+    with pytest.raises(RolledBack):
+        Loses(before, before | {"boot_id": "b"}).ota(new)
+    # Never restarted -> original NoAnswer propagates.
+    with pytest.raises(NoAnswer, match="timed out"):
+        Loses(before, before).ota(new, timeout=0.05)
 
 
 def test_the_whole_image_is_sent_where_that_does_not_work(update, tmp_path):
@@ -265,6 +270,28 @@ def test_config_file_is_private_and_round_trips(monkeypatch):
     monkeypatch.setenv("MQTT_PORT", "1234")
     monkeypatch.setenv("MQTT_USE_TLS", "false")
     assert settings.load().mqtt.real_port == 1234 and settings.load().mqtt.tls is False
+    assert settings.load(use_env=False) == s
+
+
+def test_concurrent_saves_do_not_collide(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    elf = tmp_path / "fw.elf"
+    elf.write_bytes(b"same-elf")
+    sha = hashlib.sha256(b"same-elf").hexdigest()
+    img = Image(b"bin-data", "proj", "1", "esp32", sha, "")
+    s = settings.Settings()
+    s.wifi.ssid = "net"
+
+    def work(n: int) -> None:
+        builds.archive(tmp_path / "fw.bin", img)
+        builds.seen({"id": "proj-aabbcc", "build_id": f"{n:016x}"})
+        builds.in_use()
+        settings.save(s)
+
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(work, range(32)))
+    assert settings.load(use_env=False).wifi.ssid == "net"
 
 
 def test_setup(monkeypatch, capsys, dev):

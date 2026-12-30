@@ -18,13 +18,13 @@ from .image import Image
 Status = Callable[[str], None]
 
 
-def connect(name: str) -> Device:
+def connect(name: str) -> Device | SerialDevice:
     if is_port(name):
         return SerialDevice(name)
     return Device(discover.resolve(name).host)
 
 
-def info(dev: Device) -> dict:
+def info(dev: Device | SerialDevice) -> dict:
     """The device's status. Also notes its build, so that the files of that are kept."""
     i = dev.info()
     builds.seen(i)
@@ -37,8 +37,8 @@ def run_command(
     args: dict,
     via: str = "auto",
     status: Status = lambda _: None,
-    connect: Callable[[str], AbstractContextManager[Device]] = connect,
-    direct: Callable[[Device], Any] | None = None,
+    connect: Callable[[str], AbstractContextManager[Device | SerialDevice]] = connect,
+    direct: Callable[[Device | SerialDevice], Any] | None = None,
 ) -> Any:
     """HTTP first, then MQTT for a device this PC cannot reach directly.
 
@@ -59,7 +59,7 @@ def run_command(
     return result
 
 
-def measure_tasks(dev: Device, seconds: float) -> list[dict]:
+def measure_tasks(dev: Device | SerialDevice, seconds: float) -> list[dict]:
     """Every task with its CPU use, the busiest first."""
     a = dev.cmd("tasks")
     if "total" not in a:

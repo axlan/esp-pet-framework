@@ -64,13 +64,16 @@ def board():
 
 
 def test_commands(board):
+    from espet.device import Device
+
     with cable.SerialDevice(board.url) as d:
+        assert not isinstance(d, Device)
         assert d.info()["id"] == "p-000001"
         assert d.set_config({"name": "caf\u00e9", "level": None})["framework"]["level"] is None
         with pytest.raises(Rejected, match="unknown command"):
             d.cmd("nope")
         assert d.schema() == {"settings": [], "commands": []}
-        for refused in (d.coredump, lambda: d.cmd("x", {"a": "x" * 2100})):
+        for refused in (d.coredump, d.log, d.trace, lambda: d.cmd("x", {"a": "x" * 2100})):
             with pytest.raises(EspetError):
                 refused()
 

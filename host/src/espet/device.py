@@ -29,7 +29,40 @@ def changed_sectors(old: bytes, new: bytes) -> bytes:
     return bits.to_bytes(-(-len(after) // 8), "little") + b"".join(after[n] for n in send)
 
 
-class Device:
+class BaseDevice:
+    """Common polling and context-manager behavior for network and serial devices."""
+
+    host: str
+
+    def close(self) -> None:
+        raise NotImplementedError
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.close()
+
+    def info(self, timeout: float | None = None) -> dict:
+        raise NotImplementedError
+
+    def wait(self, ready: Callable[[dict], bool], timeout: float, interval: float = 1.0) -> dict:
+        """Polls info until `ready` accepts it. The device may be away meanwhile."""
+        deadline = time.monotonic() + timeout
+        last: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                info = self.info(timeout=4)
+                if ready(info):
+                    return info
+                last = None
+            except (NotFound, Rejected) as e:
+                last = e
+            time.sleep(interval)
+        raise NotFound(f"{self.host} did not get ready in {timeout:.0f} s" + (f" ({last})" if last else ""))
+
+
+class Device(BaseDevice):
     def __init__(self, host: str, timeout: float = 10):
         self.host = host
         # A small send buffer, or the system would swallow a whole image at once
@@ -39,12 +72,6 @@ class Device:
 
     def close(self) -> None:
         self.http.close()
-
-    def __enter__(self) -> Device:
-        return self
-
-    def __exit__(self, *_) -> None:
-        self.close()
 
     def _request(self, method: str, path: str, **kw) -> httpx.Response:
         try:
@@ -87,21 +114,6 @@ class Device:
     def trace(self, cursor: str = "") -> bytes:
         """Recorded events, for trace.Decoder."""
         return self._request("GET", "trace", params={"after": cursor} if cursor else {}).content
-
-    def wait(self, ready: Callable[[dict], bool], timeout: float, interval: float = 1.0) -> dict:
-        """Polls info until `ready` accepts it. The device may be away meanwhile."""
-        deadline = time.monotonic() + timeout
-        last: Exception | None = None
-        while time.monotonic() < deadline:
-            try:
-                info = self.info(timeout=4)
-                if ready(info):
-                    return info
-                last = None
-            except (NotFound, Rejected) as e:
-                last = e
-            time.sleep(interval)
-        raise NotFound(f"{self.host} did not get ready in {timeout:.0f} s" + (f" ({last})" if last else ""))
 
     def push(
         self,
@@ -159,11 +171,12 @@ class Device:
             raise EspetError(f"image is for {image.chip}, the device is {before['chip']}")
         try:
             self.push(image, force, progress, status, before)
-        except NoAnswer:
-            # The device restarts right after its answer, which bad WiFi can lose.
-            now = self.wait(lambda _: True, 30)
-            if now.get("boot_id") == before.get("boot_id") or now["ota"]["slot"] == before["ota"]["slot"]:
-                raise
+        except NoAnswer as err:
+            # The device restarts ~1 s after answering, and bad WiFi can lose that answer.
+            try:
+                self.wait(lambda i: i.get("boot_id") != before.get("boot_id"), min(15, timeout))
+            except NotFound:
+                raise err from None
         status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
         seen_new = False
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import uuid
 from pathlib import Path
 
 from .errors import EspetError
@@ -45,15 +46,22 @@ def _store(data: bytes, sha256: str, project: str, suffix: str) -> Path:
     group.mkdir(parents=True, exist_ok=True)
     # The same code can be built into another image, so the last one replaces it.
     if not kept.exists() or (suffix == ".bin" and kept.read_bytes() != data):
-        tmp = kept.with_suffix(f"{suffix}.tmp")
-        tmp.write_bytes(data)
-        tmp.replace(kept)
+        tmp = group / f".{kept.name}.{uuid.uuid4().hex}.tmp"
+        try:
+            tmp.write_bytes(data)
+            tmp.replace(kept)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     os.utime(kept)  # so that the ones installed last survive
     used = in_use()
     ages: dict[str, float] = {}
     for p in [*group.glob("*.elf"), *group.glob("*.bin")]:
         if p.stem not in used:
-            ages[p.stem] = max(ages.get(p.stem, 0), p.stat().st_mtime)
+            try:
+                ages[p.stem] = max(ages.get(p.stem, 0), p.stat().st_mtime)
+            except FileNotFoundError:
+                pass  # removed concurrently by another thread
     for old in sorted(ages, key=ages.__getitem__, reverse=True)[KEEP:]:
         for s in (".elf", ".bin"):
             (group / f"{old}{s}").unlink(missing_ok=True)
@@ -72,16 +80,28 @@ def seen(info: dict) -> None:
         known = note.read_text(errors="replace").split() if note.exists() else []
         if known[:1] != [build]:
             note.parent.mkdir(parents=True, exist_ok=True)
-            tmp = note.with_suffix(".tmp")
-            tmp.write_text("\n".join([build, *known[:1]]) + "\n")
-            tmp.replace(note)
+            tmp = note.parent / f".{note.name}.{uuid.uuid4().hex}.tmp"
+            try:
+                tmp.write_text("\n".join([build, *known[:1]]) + "\n")
+                tmp.replace(note)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
         find(build)
     except OSError:
         pass  # not worth failing the request for
 
 
 def in_use() -> set[str]:
-    return {b for note in (folder() / "devices").glob("*") for b in note.read_text(errors="replace").split()}
+    used: set[str] = set()
+    for note in (folder() / "devices").glob("*"):
+        if note.name.startswith("."):
+            continue
+        try:
+            used.update(note.read_text(errors="replace").split())
+        except OSError:
+            pass
+    return used
 
 
 def find(build_id: str) -> Path | None:

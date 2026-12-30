@@ -20,7 +20,7 @@ class Result:
     mqtt: bool | None  # None: no broker configured
 
 
-def _wait_mqtt(dev: Device, extra: dict, status: Status) -> bool | None:
+def _wait_mqtt(dev: Device | SerialDevice, extra: dict, status: Status) -> bool | None:
     if not extra.get("mqtt_host"):
         return None
     status(f"Waiting for the device to reach the broker at {extra['mqtt_host']}")
