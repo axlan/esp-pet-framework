@@ -53,6 +53,7 @@ class Job:
         self.error: dict | None = None
         self.file: tuple[str, bytes] | None = None  # to download
         self.stop = threading.Event()
+        self._lock = threading.Lock()
         self._work = work
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
@@ -66,14 +67,26 @@ class Job:
             self.state = "failed"
 
     def note(self, text: str) -> None:
-        self.lines.append(text)
+        with self._lock:
+            self.lines.append(text)
 
     def sent(self, done: int, total: int) -> None:
         self.progress = done / total if done < total else None
 
     def as_dict(self) -> dict:
-        keys = ("id", "title", "state", "lines", "progress", "error", "stoppable")
-        return {k: getattr(self, k) for k in keys} | {"file": self.file[0] if self.file else None, "stopping": self.stop.is_set()}
+        with self._lock:
+            lines = list(self.lines)
+        return {
+            "id": self.id,
+            "title": self.title,
+            "state": self.state,
+            "lines": lines,
+            "progress": self.progress,
+            "error": self.error,
+            "stoppable": self.stoppable,
+            "file": self.file[0] if self.file else None,
+            "stopping": self.stop.is_set(),
+        }
 
 
 def describe(e: Exception) -> dict:
@@ -137,17 +150,20 @@ class Backend:
     """What the page can ask for. The method for `GET /api/x/y` is in ROUTES."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.jobs: dict[str, Job] = {}
         self._temp = tempfile.TemporaryDirectory(prefix="espet-gui-")
         self.folder = Path(self._temp.name)
         self._hosts: dict[str, tuple[str, float]] = {}  # ID: address ("" for none), and until when to believe it
-        self._logs: dict[str, traces.Decoder] = {}
+        self._logs: dict[str, tuple[threading.Lock, traces.Decoder]] = {}
         self._ports: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
 
     def close(self) -> None:
-        for j in self.jobs.values():
+        with self._lock:
+            jobs = list(self.jobs.values())
+        for j in jobs:
             j.stop.set()
-        for j in self.jobs.values():
+        for j in jobs:
             if j.stoppable:
                 j.thread.join(10)  # a release is withdrawn at its end
         self._temp.cleanup()
@@ -171,7 +187,7 @@ class Backend:
         return host
 
     @contextmanager
-    def connect(self, name: str) -> Iterator[Device]:
+    def connect(self, name: str) -> Iterator[Device | SerialDevice]:
         if is_port(name):
             check_port(name)
             with self._ports[name], SerialDevice(name) as dev:  # one at a time
@@ -185,7 +201,7 @@ class Backend:
                 self._hosts.pop(name, None)
             raise
 
-    def _ask(self, name: str, command: str, args: dict | None = None, direct: Callable[[Device], Any] | None = None) -> Any:
+    def _ask(self, name: str, command: str, args: dict | None = None, direct: Callable[[Device | SerialDevice], Any] | None = None) -> Any:
         return ops.run_command(name, command, args or {}, connect=self.connect, direct=direct)
 
     def find(self, q: dict) -> dict:
@@ -221,16 +237,22 @@ class Backend:
             return ops.measure_tasks(dev, 3)
 
     def log(self, q: dict, name: str) -> dict:
-        with self.connect(name) as dev:
-            key = q.get("after") or uuid.uuid4().hex  # each open page reads on by itself
-            decoder = self._logs.get(key) or traces.Decoder(load_elf)
+        key = q.get("after") or uuid.uuid4().hex  # each open page reads on by itself
+        with self._lock:
+            entry = self._logs.get(key)
+        if entry is None:
+            entry = (threading.Lock(), traces.Decoder(load_elf))
+        lock, decoder = entry
+        with lock, self.connect(name) as dev:
             before = decoder.lost
             text = traces.text(traces.read_log(decoder, dev))
-        self._logs.pop(key, None)
-        self._logs[key] = decoder
-        while len(self._logs) > 20:
-            self._logs.pop(next(iter(self._logs)), None)  # of a page closed long ago
-        return {"text": text, "cursor": key, "lost": decoder.lost - before}
+            lost = decoder.lost - before
+        with self._lock:
+            self._logs.pop(key, None)
+            self._logs[key] = entry
+            while len(self._logs) > 20:
+                self._logs.pop(next(iter(self._logs)), None)  # of a page closed long ago
+        return {"text": text, "cursor": key, "lost": lost}
 
     # -------------------------------------------------------------- crashes
 
@@ -479,7 +501,8 @@ class Backend:
         return {**out, "path": str(settings.path()), "overridden": settings.overridden()}
 
     def set_defaults(self, body: dict) -> dict:
-        s = settings.load()
+        # Load only the saved file so environment-variable secrets are never copied to disk.
+        s = settings.load(use_env=False)
         wifi, mqtt = group(body, "wifi"), group(body, "mqtt")
         ssid, host, user = text(wifi, "ssid", True), text(mqtt, "host", True), text(mqtt, "user", True)
         # An empty password keeps the saved one, unless it was for something else.
@@ -497,18 +520,23 @@ class Backend:
 
     def _start(self, title: str, work: Callable[[Job], Any], stoppable: bool = False) -> dict:
         job = Job(title, work, stoppable)
-        self.jobs[job.id] = job
-        for old in [j.id for j in list(self.jobs.values()) if j.state != "running"][:-KEEP_JOBS]:
-            self.jobs.pop(old, None)
+        with self._lock:
+            self.jobs[job.id] = job
+            for old in [j.id for j in self.jobs.values() if j.state != "running"][:-KEEP_JOBS]:
+                self.jobs.pop(old, None)
         return {"job": job.id}
 
     def _job(self, id: str) -> Job:
-        if not (job := self.jobs.get(id)):
+        with self._lock:
+            job = self.jobs.get(id)
+        if not job:
             raise EspetError("no such job")
         return job
 
     def list_jobs(self, q: dict) -> list[dict]:
-        return [j.as_dict() for j in list(self.jobs.values())]
+        with self._lock:
+            jobs = list(self.jobs.values())
+        return [j.as_dict() for j in jobs]
 
     def job_result(self, q: dict, id: str) -> Any:
         return self._job(id).result
@@ -523,9 +551,13 @@ class Backend:
         return {}
 
     def forget_job(self, q: dict, id: str) -> dict:
-        if self._job(id).state == "running":
-            raise EspetError("the job is still running")
-        self.jobs.pop(id, None)
+        with self._lock:
+            job = self.jobs.get(id)
+            if not job:
+                raise EspetError("no such job")
+            if job.state == "running":
+                raise EspetError("the job is still running")
+            self.jobs.pop(id, None)
         return {}
 
 

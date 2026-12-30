@@ -290,7 +290,7 @@ def test_setup(web, monkeypatch):
     assert web.post("api/setup", json={}).status_code == 400
 
 
-def test_saved_passwords_are_never_sent(web):
+def test_saved_passwords_are_never_sent(web, monkeypatch):
     wifi, mqtt = {"ssid": "home", "password": "hush1"}, {"host": "b", "port": 0, "tls": False, "user": "u", "password": "hush2"}
     r = web.put("api/defaults", json={"wifi": wifi, "mqtt": mqtt})
     assert r.json()["wifi"] == {"ssid": "home", "password_set": True} and "hush" not in r.text + web.get("api/defaults").text
@@ -298,6 +298,41 @@ def test_saved_passwords_are_never_sent(web):
     web.put("api/defaults", json={"wifi": wifi | {"password": ""}, "mqtt": mqtt | {"host": "c", "password": ""}})
     s = settings.load()
     assert (s.wifi.password, s.mqtt.host, s.mqtt.password) == ("hush1", "c", "")
+    # Environment-variable secrets must not be copied onto disk when saving with blank passwords.
+    monkeypatch.setenv("ESPET_WIFI_SSID", "env-net")
+    monkeypatch.setenv("ESPET_WIFI_PASSWORD", "env-wifi-secret")
+    monkeypatch.setenv("MQTT_HOSTNAME", "env-broker")
+    monkeypatch.setenv("MQTT_USERNAME", "env-user")
+    monkeypatch.setenv("MQTT_PASSWORD", "env-mqtt-secret")
+    web.put(
+        "api/defaults",
+        json={
+            "wifi": {"ssid": "env-net", "password": ""},
+            "mqtt": {"host": "env-broker", "port": 0, "tls": False, "user": "env-user", "password": ""},
+        },
+    )
+    saved = settings.load(use_env=False)
+    assert saved.wifi.password == "" and saved.mqtt.password == ""
+    assert "env-wifi-secret" not in settings.path().read_text()
+    assert "env-mqtt-secret" not in settings.path().read_text()
+
+
+def test_concurrent_log_polls_serialize_shared_decoder(web, dev):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    at = f"api/devices/{dev.host}"
+    first = web.get(f"{at}/log").json()
+    cursor = first["cursor"]
+    for n in range(1, 10):
+        dev.lines.append(f"I ({n}) a: line-{n}\n")
+
+    def poll(_: int) -> str:
+        with httpx.Client(base_url=web.base_url, headers={"X-Espet": "1"}, timeout=10) as c:
+            return c.get(f"{at}/log", params={"after": cursor}).json()["text"]
+
+    with ThreadPoolExecutor(6) as pool:
+        combined = "".join(pool.map(poll, range(6)))
+    assert combined == "".join(f"I ({n}) a: line-{n}\n" for n in range(1, 10))
 
 
 def test_find_works_without_a_wifi_card(web, monkeypatch):
