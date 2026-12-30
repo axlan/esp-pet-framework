@@ -378,6 +378,9 @@ esp_err_t pet_http_start(void)
         ESP_RETURN_ON_ERROR(httpd_register_uri_handler(s_server, &routes[i]), TAG, "%s", routes[i].uri);
     }
     ESP_RETURN_ON_ERROR(httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found), TAG, "404");
-    if (CONFIG_PET_HTTP_STUCK_S) s_alive = pet_health_register("HTTP server", CONFIG_PET_HTTP_STUCK_S * 1000);
+    if (CONFIG_PET_HTTP_STUCK_S) {
+        s_alive = pet_health_register("HTTP server");
+        pet_health_set_timeout(s_alive, CONFIG_PET_HTTP_STUCK_S * 1000);
+    }
     return ESP_OK;
 }

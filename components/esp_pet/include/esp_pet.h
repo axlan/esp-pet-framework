@@ -148,11 +148,16 @@ static inline esp_err_t pet_ha_add_entity(const char *object_id, const char *jso
 // ------------------------------------------------------------------- health
 
 typedef int pet_health_t;
-// The device crashes on purpose when a registered check is not fed in time. The
-// core dump then shows what every task was doing. Returns a negative value when out of slots.
-// Register in app_start, not in the task being watched: a new image is confirmed
-// once every registered check is fed, so one registered late can be missed.
-pet_health_t pet_health_register(const char *name, uint32_t timeout_ms);
+// A new image is confirmed once every registered check has been fed at least once.
+// Register in app_start, not in the task being watched: one registered late can be
+// missed. Returns a negative value when out of slots.
+pet_health_t pet_health_register(const char *name);
+// From now on the check must be fed at least this often, or the device crashes on
+// purpose. The core dump then shows what every task was doing. There is no such
+// deadline before this call, so make it in the task, once its setup is done. To
+// catch a setup that hangs too, first set a longer one in app_start. Each call
+// restarts the time, but does not count as feeding. 0 removes the deadline.
+void pet_health_set_timeout(pet_health_t check, uint32_t timeout_ms);
 void pet_health_feed(pet_health_t check);
 
 // --------------------------------------------------------------------- HTTP

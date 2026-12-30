@@ -48,6 +48,7 @@ static void count_task(void *arg)
     pet_health_t health = (pet_health_t)(intptr_t)arg;
     char topic[64], text[16];
     pet_topic(topic, sizeof(topic), "count");
+    pet_health_set_timeout(health, 15000);
     while (!s_hang) {
         int n = snprintf(text, sizeof(text), "%d", (int)++s_count);
         PET_TRACE_VALUE("count", (int)s_count);
@@ -65,7 +66,7 @@ static void app_start(void)
 {
     if (pet_get_bool("crash_at_start")) abort();
     ESP_LOGI(TAG, "app running");
-    pet_health_t health = pet_health_register("counter", 15000);
+    pet_health_t health = pet_health_register("counter");
     xTaskCreate(count_task, "count", 4096, (void *)(intptr_t)health, 5, NULL);
 }
 

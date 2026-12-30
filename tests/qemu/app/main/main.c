@@ -175,6 +175,8 @@ static const pet_command_t FLOOD = {.name = "flood", .help = "Publish constantly
 static void app_task(void *arg)
 {
     pet_health_t h = (pet_health_t)(intptr_t)arg;
+    if (strstr(esp_app_get_description()->version, "slow")) vTaskDelay(pdMS_TO_TICKS(6000));
+    pet_health_set_timeout(h, 3000);
     for (;;) {
         if (!s_stop) pet_health_feed(h);
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -195,13 +197,14 @@ static void app_start(void)
     if (strstr(version, "panic") || pet_get_bool("crash_at_start")) abort();
     if (strstr(version, "hang")) s_stop = true;
     if (strstr(version, "mute")) {
-        pet_health_register("never fed", 3600000);
+        pet_health_set_timeout(pet_health_register("never fed"), 3600000);  // which is not feeding
         return;
     }
     if (strstr(version, "stuck")) {
         for (;;) vTaskDelay(1000);  // never returns
     }
-    pet_health_t h = pet_health_register("app", 3000);
+    if (strstr(version, "slow")) pet_health_feed(pet_health_register("once"));  // and never again
+    pet_health_t h = pet_health_register("app");
     xTaskCreate(app_task, "app", 3072, (void *)(intptr_t)h, 5, NULL);
 }
 

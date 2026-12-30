@@ -21,6 +21,7 @@ static void arduino_task(void *arg)
 {
     pet_health_t health = (pet_health_t)(intptr_t)arg;
     setup_app();
+    pet_health_set_timeout(health, 30000);  // setup may take longer
     for (;;) {
         loop_app();
         pet_health_feed(health);
@@ -31,7 +32,7 @@ static void arduino_task(void *arg)
 static void app_start()
 {
     initArduino();
-    pet_health_t health = pet_health_register("loop", 30000);
+    pet_health_t health = pet_health_register("loop");
     xTaskCreatePinnedToCore(arduino_task, "arduino", 8192, (void *)(intptr_t)health, 1, nullptr, CONFIG_ARDUINO_RUNNING_CORE);
 }
 
