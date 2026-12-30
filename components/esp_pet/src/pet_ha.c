@@ -132,7 +132,7 @@ static void publish_discovery(void)
     cJSON *dev = cJSON_AddObjectToObject(root, "dev");
     cJSON_AddStringToObject(dev, "ids", pet_id());
     cJSON_AddStringToObject(dev, "name", name[0] ? name : pet_id());
-    cJSON_AddStringToObject(dev, "mdl", pet_cfg()->project);
+    cJSON_AddStringToObject(dev, "mdl", pet_project());
     cJSON_AddStringToObject(dev, "sw", pet_version());
     cJSON_AddStringToObject(dev, "hw", CONFIG_IDF_TARGET);
     cJSON *origin = cJSON_AddObjectToObject(root, "o");

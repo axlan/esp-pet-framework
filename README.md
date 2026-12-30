@@ -71,9 +71,7 @@ static void app_start(void) { /* create your tasks here */ }
 void app_main(void)
 {
     pet_register_setting(&LEVEL);
-    pet_config_t cfg = PET_DEFAULTS("my-lamp", NULL);
-    cfg.app_start = app_start;
-    ESP_ERROR_CHECK(pet_start(&cfg));   // does not wait for the network
+    ESP_ERROR_CHECK(pet_start(app_start));   // does not wait for the network
 }
 ```
 
@@ -93,8 +91,24 @@ servers, MQTT over WebSocket and the less common public CAs. Your own
 | `examples/arduino_component` | Arduino code, with the Arduino core as an ESP-IDF component |
 | `examples/platformio_idf` | PlatformIO with `framework = espidf` |
 
-The project name must be the one in `project()` in your `CMakeLists.txt`,
-because updates are matched by it. `NULL` uses that name.
+The device is named after `project()` in your `CMakeLists.txt`, here `my-lamp`, and
+updates are matched by that name. Use at most 24 characters from `a-z`, `0-9` and `-`.
+
+To tell devices apart, register a command named `identify` that blinks an LED or
+similar. `espet gui` then shows a button for it:
+
+```c
+static esp_err_t identify(const cJSON *args, cJSON *result, void *ctx)
+{
+    xTaskNotifyGive(s_led_task);  // return quickly, and blink in a task
+    return ESP_OK;
+}
+
+static const pet_command_t IDENTIFY = {
+    .name = "identify", .help = "Blink the LED", .handler = identify,
+};
+// before pet_start(): pet_register_command(&IDENTIFY);
+```
 
 Three rules keep a device recoverable:
 

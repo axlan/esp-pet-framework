@@ -173,7 +173,7 @@ PET_HANDLER(cmd_update)
 static void init(void)
 {
     char topic[80];
-    snprintf(topic, sizeof(topic), "pet/%s/release", pet_cfg()->project);
+    snprintf(topic, sizeof(topic), "pet/%s/release", pet_project());
     pet_mqtt_subscribe(topic, 1, on_release, NULL);
 }
 

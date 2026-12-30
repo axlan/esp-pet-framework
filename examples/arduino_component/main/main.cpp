@@ -38,7 +38,5 @@ static void app_start()
 extern "C" void app_main()
 {
     pet_register_setting(&BLINK_MS);
-    pet_config_t cfg = PET_DEFAULTS("pet-arduino", nullptr);
-    cfg.app_start = app_start;
-    ESP_ERROR_CHECK(pet_start(&cfg));
+    ESP_ERROR_CHECK(pet_start(app_start));
 }

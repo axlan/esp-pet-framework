@@ -78,7 +78,5 @@ void app_main(void)
     pet_register_command(&HANG);
     pet_ha_add_entity("count", "{\"p\":\"sensor\",\"name\":\"Count\",\"stat_t\":\"{base}/count\","
                                "\"avty_t\":\"{base}/status\"}");
-    pet_config_t cfg = PET_DEFAULTS("pet-basic", NULL);
-    cfg.app_start = app_start;
-    ESP_ERROR_CHECK(pet_start(&cfg));
+    ESP_ERROR_CHECK(pet_start(app_start));
 }
