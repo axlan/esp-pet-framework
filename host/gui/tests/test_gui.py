@@ -22,6 +22,7 @@ ELF = b"\x7fELF\x01\x01" + b"\0" * 100
 @pytest.fixture
 def web(monkeypatch, tmp_path):
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     with gui.Server() as s, httpx.Client(base_url=s.url, headers={"X-Espet": "1"}, timeout=10) as c:
         c.backend = s.backend
         yield c

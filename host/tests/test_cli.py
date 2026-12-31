@@ -10,7 +10,7 @@ from contextlib import contextmanager
 import pytest
 from fake import FakeDevice
 
-from espet import builds, cli, crash, device, discover, ops, release, settings, setup, softap
+from espet import builds, cli, crash, device, discover, known, ops, release, settings, setup, softap
 from espet.discover import Found
 from espet.errors import EspetError, NotFound, NoAnswer, Rejected, RolledBack
 from espet.image import Image
@@ -22,6 +22,7 @@ def clean(monkeypatch, tmp_path):
         monkeypatch.delenv(v, raising=False)
     monkeypatch.setenv("ESPET_CONFIG", str(tmp_path / "c" / "config.toml"))
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.chdir(tmp_path)  # a build in the current folder would be found
 
 
@@ -243,11 +244,49 @@ def test_mdns_finds_a_device_by_part_of_its_id(monkeypatch):
     try:
         f = discover.resolve("aabbcc")
         assert (f.id, f.host, f.project) == (d.id, "127.0.0.1", "proj")
+        assert known.complete("") == [d.id]
         with pytest.raises(NotFound):
             discover.resolve("nothing")
     finally:
         zc.close()
         d.close()
+
+
+def test_devices_on_the_broker_are_remembered():
+    class Broker:
+        def collect(self, seconds):
+            return {"p-000002": {"info": {}, "online": False}, "p-000001": {"info": {}, "online": True}}
+
+    assert len(discover.on_broker(Broker())) == 2
+    assert known.complete("") == ["p-000001", "p-000002"]
+
+
+def test_only_safe_and_recent_ids_are_completed(monkeypatch, tmp_path):
+    assert known.complete("") == []
+    known.remember(["lamp-000001", "lamp-000002", "clock-000003", "", "../x", "$(id)", "a b", "-d", "a\n"])
+    assert known.complete("") == ["clock-000003", "lamp-000001", "lamp-000002"]
+    assert known.complete("lamp") == ["lamp-000001", "lamp-000002"]
+    (known.folder() / "$(id)").touch()
+    os.utime(known.folder() / "lamp-000001", (0, 0))
+    assert known.complete("") == ["clock-000003", "lamp-000002"]
+    known.remember(["lamp-000001"])  # seen again
+    assert known.complete("lamp") == ["lamp-000001", "lamp-000002"]
+
+    (tmp_path / "file").touch()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "file"))
+    known.remember(["lamp-000001"])  # cannot be saved, which is no error
+    assert known.complete("") == []
+
+
+@pytest.mark.parametrize("line", ["info la", "config get la", "wifi list la", "ota x.bin -d la", "ota x.bin --device la"])
+def test_the_shell_completes_device_ids(monkeypatch, capsys, line):
+    known.remember(["lamp-000001", "clock-000002"])
+    monkeypatch.setattr(discover, "Zeroconf", lambda: pytest.fail("searched the network"))
+    monkeypatch.setenv("_ESPET_COMPLETE", "complete_bash")
+    monkeypatch.setenv("COMP_WORDS", f"espet {line}")
+    monkeypatch.setenv("COMP_CWORD", str(len(line.split())))
+    code, out, _ = run(monkeypatch, capsys)
+    assert code == 0 and out.split() == ["lamp-000001"]
 
 
 def test_merge_and_pick():

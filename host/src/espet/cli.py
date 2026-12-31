@@ -15,7 +15,7 @@ from typing import Annotated, Any, Optional
 
 import typer
 
-from . import builds, crash as crashes, discover, ops, release as rel, settings, setup as prov, softap, trace as traces
+from . import builds, crash as crashes, discover, known, ops, release as rel, settings, setup as prov, softap, trace as traces
 from .broker import Broker
 from .cable import is_port
 from .elf import Elf
@@ -29,7 +29,10 @@ wifi_app = typer.Typer(no_args_is_help=True, help="Manage a device's saved netwo
 app.add_typer(config_app, name="config")
 app.add_typer(wifi_app, name="wifi")
 
-DeviceArg = Annotated[str, typer.Argument(help="Device ID, a unique part of it, an address, or a serial port")]
+DeviceArg = Annotated[
+    str,
+    typer.Argument(help="Device ID, a unique part of it, an address, or a serial port", autocompletion=known.complete),
+]
 YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")]
 
 
@@ -282,7 +285,10 @@ def load_image(path: Path) -> Image:
 @app.command()
 def ota(
     image: Annotated[Path, typer.Argument(help="Application .bin file", exists=True, dir_okay=False)],
-    device: Annotated[Optional[str], typer.Option("--device", "-d", help="Device ID, part of it, or address")] = None,
+    device: Annotated[
+        Optional[str],
+        typer.Option("--device", "-d", help="Device ID, part of it, or address", autocompletion=known.complete),
+    ] = None,
     all_: Annotated[bool, typer.Option("--all", help="Every device of the image's project")] = False,
     force: Annotated[bool, typer.Option("--force", help="Allow an image from another project")] = False,
 ) -> None:

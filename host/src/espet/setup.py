@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import builds, ops, softap
+from . import builds, known, ops, softap
 from .cable import SerialDevice
 from .device import Device
 from .discover import mdns
@@ -56,6 +56,7 @@ def over_cable(port: str, cfg: Settings, extra: dict, status: Status = lambda _:
             info = dev.wait(lambda i: i["wifi"]["connected"], 60)
         except NotFound:
             raise EspetError(f"{id} could not connect to {cfg.wifi.ssid}. Check the name and password.") from None
+        known.remember([id])
         return Result(id, info["wifi"]["ip"], _wait_mqtt(dev, values, status))
 
 

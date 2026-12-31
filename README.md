@@ -55,6 +55,11 @@ espet find                                     # from this checkout, with tab co
 `IDF_VERSION` picks the ESP-IDF version, and `PORT` the serial port. If ESP-IDF
 is installed too, the `export.sh` that was sourced last provides `idf.py`.
 
+Completion also covers the IDs of devices that `espet` has seen in the last 90
+days, so run `espet find` once. They are kept in `~/.cache/espet/devices`. To
+drop one, delete its file. Without `export.sh`, `espet --install-completion`
+sets up completion.
+
 After that, no cable:
 
 ```sh

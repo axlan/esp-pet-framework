@@ -5,7 +5,7 @@ import threading
 import pytest
 from test_cli import clean, run  # noqa: F401
 
-from espet import cable, settings
+from espet import cable, known, settings
 from espet.errors import EspetError, NoAnswer, NotFound, Rejected
 
 
@@ -109,6 +109,7 @@ def test_setup(board, monkeypatch, capsys):
     assert code == 0 and json.loads(out) == [{"ok": True, "id": "p-000001", "host": "10.0.0.9", "mqtt": True}]
     assert board.config["mqtt_host"] == "broker" and board.config["name"] == "Desk"
     assert ("wifi-add", {"ssid": "net", "password": "pw"}) in board.lines
+    assert known.complete("") == ["p-000001"]
 
 
 def test_setup_with_a_wrong_password(monkeypatch):
