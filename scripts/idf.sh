@@ -14,7 +14,13 @@ args=(--rm -u "$(id -u):$(id -g)" -e HOME=/home/idf -v "$home:/home/idf"
       --tmpfs /opt/esp/root_managed_components:mode=1777 -v "$root:$root" -w "$project")
 [[ $project/ == "$root"/* ]] || args+=(-v "$project:$project")
 [ -t 0 ] && args+=(-it)
+# Docker needs the real device, and does not start if it is missing.
+if [[ -n ${PORT:-} && ! -e $PORT ]]; then
+  echo "idf.sh: $PORT is not connected, continuing without a port" >&2
+  PORT=
+fi
 if [ -n "${PORT:-}" ]; then
+  PORT=$(readlink -f -- "$PORT")
   args+=(--device "$PORT" --group-add "$(stat -c %g "$PORT")" -e "ESPPORT=$PORT")
 fi
 exec docker run "${args[@]}" "espressif/idf:${IDF_VERSION:-v5.5.7}" idf.py "$@"
