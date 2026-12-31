@@ -170,6 +170,9 @@ class Device(BaseDevice):
         # knows best about chips that are newer than this list.
         if image.chip in CHIPS.values() and image.chip != before["chip"]:
             raise EspetError(f"image is for {image.chip}, the device is {before['chip']}")
+        # The device refuses this too, but its answer is only read after the upload.
+        if not before["ota"].get("confirmed", True):
+            raise Rejected(f"{before['version']} on the device is not confirmed yet, try again in a minute", 409)
         try:
             self.push(image, force, progress, status, before)
         except NoAnswer as err:

@@ -127,6 +127,14 @@ def test_ota_recognizes_a_restart_by_its_boot_id(monkeypatch, last, good):
     assert next(seen, None) is None
 
 
+def test_ota_does_not_upload_while_the_last_one_is_not_confirmed(monkeypatch):
+    d = device.Device("x")
+    monkeypatch.setattr(d, "info", lambda **k: _boot("b", "ota_1", False))
+    monkeypatch.setattr(d, "push", lambda *a: pytest.fail("uploaded"))
+    with pytest.raises(Rejected, match="not confirmed yet"):
+        d.ota(type("I", (), {"chip": "esp32"}))
+
+
 class Pushes(device.Device):
     """Notes what would be uploaded, and refuses the first `refusals` of it."""
 
