@@ -127,12 +127,38 @@ def test_ota_recognizes_a_restart_by_its_boot_id(monkeypatch, last, good):
     assert next(seen, None) is None
 
 
+@pytest.mark.parametrize("target", [("-d", "10.0.0.9"), ("--all",)])
+@pytest.mark.parametrize("skip", [True, False])
+def test_ota_can_skip_waiting_for_the_confirmation(monkeypatch, capsys, tmp_path, target, skip):
+    elf = b"\x7fELF" + b"\0" * 100
+    (tmp_path / "a.bin").write_bytes(app_image(elf))
+    old, trying, good = _boot("a", "ota_0"), _boot("b", "ota_1", False), _boot("b", "ota_1")
+    seen = iter([old, old, trying, good])
+    monkeypatch.setattr(device.Device, "info", lambda self, **k: next(seen))
+    monkeypatch.setattr(device.Device, "push", lambda *a: None)
+    monkeypatch.setattr(device.time, "sleep", lambda s: None)
+    monkeypatch.setattr(discover, "mdns", lambda s: [Found("p", project="proj", host="10.0.0.9")])
+    code, out, err = run(monkeypatch, capsys, "ota", "a.bin", *target, *(["--no-confirm"] if skip else []))
+    assert code == 0, err
+    assert ("p" in out) and ("runs ota_1, not confirmed yet" in out) == skip and ("confirmed ota_1" in out) != skip
+    assert list(seen) == ([good] if skip else [])
+
+
 def test_ota_does_not_upload_while_the_last_one_is_not_confirmed(monkeypatch):
     d = device.Device("x")
     monkeypatch.setattr(d, "info", lambda **k: _boot("b", "ota_1", False))
     monkeypatch.setattr(d, "push", lambda *a: pytest.fail("uploaded"))
     with pytest.raises(Rejected, match="not confirmed yet"):
         d.ota(type("I", (), {"chip": "esp32"}))
+
+
+def test_ota_reports_a_rollback_without_waiting_for_the_confirmation(monkeypatch):
+    seen = iter([_boot("a", "ota_0"), _boot("c", "ota_0")])
+    d = device.Device("x")
+    monkeypatch.setattr(d, "info", lambda **k: next(seen))
+    monkeypatch.setattr(d, "push", lambda *a: None)
+    with pytest.raises(RolledBack):
+        d.ota(type("I", (), {"chip": "esp32"}), confirm=False)
 
 
 class Pushes(device.Device):

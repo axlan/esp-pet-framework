@@ -75,7 +75,7 @@ def measure_tasks(dev: Device | SerialDevice, seconds: float) -> list[dict]:
     return sorted(out, key=lambda t: -t["cpu_percent"])
 
 
-def update_all(image: Image, force: bool = False, status: Status = lambda _: None) -> list[dict]:
+def update_all(image: Image, force: bool = False, status: Status = lambda _: None, confirm: bool = True) -> list[dict]:
     """Installs an image on every device of its project."""
     targets = [d for d in discover.mdns(3) if d.project == image.project]
     if not targets:
@@ -84,8 +84,8 @@ def update_all(image: Image, force: bool = False, status: Status = lambda _: Non
     def one(d: discover.Found) -> dict:
         try:
             with Device(d.host) as dev:
-                i = dev.ota(image, force, status=lambda t: status(f"{d.id}: {t}"))
-            return {"ok": True, "id": d.id, "version": i["version"]}
+                i = dev.ota(image, force, status=lambda t: status(f"{d.id}: {t}"), confirm=confirm)
+            return {"ok": True, "id": d.id, "version": i["version"], "confirmed": i["ota"]["confirmed"]}
         except EspetError as e:
             return {"ok": False, "id": d.id, "error": str(e), "code": e.exit_code}
 
