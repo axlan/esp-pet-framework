@@ -29,10 +29,14 @@ wifi_app = typer.Typer(no_args_is_help=True, help="Manage a device's saved netwo
 app.add_typer(config_app, name="config")
 app.add_typer(wifi_app, name="wifi")
 
-DeviceArg = Annotated[
-    str,
-    typer.Argument(help="Device ID, a unique part of it, an address, or a serial port", autocompletion=known.complete),
-]
+DEVICE_ID = "DEVICE_ID"  # the environment variable that takes the place of --device
+
+
+def device_option(help: str) -> Any:
+    return typer.Option("--device", "-d", help=help, envvar=DEVICE_ID, autocompletion=known.complete)
+
+
+DeviceOpt = Annotated[str, device_option("Device ID, a unique part of it, an address, or a serial port")]
 YesOpt = Annotated[bool, typer.Option("--yes", "-y", help="Do not ask for confirmation")]
 
 
@@ -194,7 +198,7 @@ def setup(
 
 @app.command()
 def info(
-    device: DeviceArg,
+    device: DeviceOpt,
     tasks: Annotated[bool, typer.Option("--tasks", help="Measure CPU use per task")] = False,
     seconds: Annotated[float, typer.Option(help="How long to measure")] = 5,
 ) -> None:
@@ -213,7 +217,7 @@ def info(
 
 
 @config_app.command("get")
-def config_get(device: DeviceArg, key: Annotated[Optional[str], typer.Argument()] = None) -> None:
+def config_get(device: DeviceOpt, key: Annotated[Optional[str], typer.Argument()] = None) -> None:
     """Show settings. Secrets show only whether they are set."""
     with connect(device) as dev:
         c = dev.config()
@@ -231,7 +235,7 @@ def config_get(device: DeviceArg, key: Annotated[Optional[str], typer.Argument()
 
 
 @config_app.command("set")
-def config_set(device: DeviceArg, values: Annotated[list[str], typer.Argument(help="key=value ...")]) -> None:
+def config_set(device: DeviceOpt, values: Annotated[list[str], typer.Argument(help="key=value ...")]) -> None:
     """Change settings. All of them are applied, or none."""
     with connect(device) as dev:
         c = dev.set_config(parse_pairs(values))
@@ -239,14 +243,14 @@ def config_set(device: DeviceArg, values: Annotated[list[str], typer.Argument(he
 
 
 @config_app.command("reset")
-def config_reset(device: DeviceArg, keys: Annotated[list[str], typer.Argument()]) -> None:
+def config_reset(device: DeviceOpt, keys: Annotated[list[str], typer.Argument()]) -> None:
     """Return settings to their defaults."""
     with connect(device) as dev:
         emit(dev.set_config(dict.fromkeys(keys)), "Reset.")
 
 
 @config_app.command("schema")
-def config_schema(device: DeviceArg) -> None:
+def config_schema(device: DeviceOpt) -> None:
     """Describe every setting."""
     s = read_schema(device)["settings"]
     emit(s, table([["KEY", "TYPE", "DEFAULT", "HELP"]] + [[d["key"], d["type"], json.dumps(d.get("default", "-")), d["help"]] for d in s]))
@@ -254,7 +258,7 @@ def config_schema(device: DeviceArg) -> None:
 
 @app.command()
 def cmd(
-    device: DeviceArg,
+    device: DeviceOpt,
     command: Annotated[Optional[str], typer.Argument(help="Leave out to list commands")] = None,
     args: Annotated[Optional[list[str]], typer.Argument(help="name=value ...")] = None,
     via: Annotated[str, typer.Option(help="auto, http or mqtt")] = "auto",
@@ -284,11 +288,9 @@ def load_image(path: Path) -> Image:
 
 @app.command()
 def ota(
+    ctx: typer.Context,
     image: Annotated[Path, typer.Argument(help="Application .bin file", exists=True, dir_okay=False)],
-    device: Annotated[
-        Optional[str],
-        typer.Option("--device", "-d", help="Device ID, part of it, or address", autocompletion=known.complete),
-    ] = None,
+    device: Annotated[Optional[str], device_option("Device ID, part of it, or address")] = None,
     all_: Annotated[bool, typer.Option("--all", help="Every device of the image's project")] = False,
     force: Annotated[bool, typer.Option("--force", help="Allow an image from another project")] = False,
     no_confirm: Annotated[
@@ -300,6 +302,9 @@ def ota(
     def outcome(r: dict) -> str:
         return f"confirmed {r['version']}" if r["confirmed"] else f"runs {r['version']}, not confirmed yet"
 
+    source = ctx.get_parameter_source("device")
+    if all_ and source and source.name == "ENVIRONMENT":
+        device = None  # only a default, which --all overrides
     if bool(device) == all_:
         raise EspetError("use either --device or --all")
     img = load_image(image)
@@ -375,7 +380,7 @@ def firmware_elf(build: str, given: Path | None, required: bool) -> Path | None:
 
 @app.command()
 def log(
-    device: DeviceArg,
+    device: DeviceOpt,
     follow: Annotated[bool, typer.Option("--follow", "-f", help="Keep printing new lines until interrupted")] = False,
     crash: Annotated[bool, typer.Option("--crash", help="What was logged before the last crash")] = False,
     elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware", exists=True, dir_okay=False)] = None,
@@ -442,7 +447,7 @@ def elf_finder(given: Path | None, required: bool = True) -> Callable[[str], Elf
 
 @app.command()
 def trace(
-    device: DeviceArg,
+    device: DeviceOpt,
     seconds: Annotated[float, typer.Option(help="Keep recording this long. 0: only what the device has now")] = 0,
     output: Annotated[Optional[Path], typer.Option("--output", "-o", help="Write a file for https://ui.perfetto.dev", dir_okay=False)] = None,
     crash: Annotated[bool, typer.Option("--crash", help="What was recorded before the last crash")] = False,
@@ -498,7 +503,7 @@ def trace(
 
 @app.command()
 def crash(
-    device: DeviceArg,
+    device: DeviceOpt,
     full: Annotated[bool, typer.Option("--full", help="Download the core dump, and show every task")] = False,
     elf: Annotated[Optional[Path], typer.Option(help="ELF file of the firmware that crashed", exists=True, dir_okay=False)] = None,
     clear: Annotated[bool, typer.Option("--clear", help="Forget the crash")] = False,
@@ -545,7 +550,7 @@ def crash(
 
 
 @app.command()
-def coredump(device: DeviceArg, output: Annotated[Path, typer.Argument()] = Path("coredump.elf.bin")) -> None:
+def coredump(device: DeviceOpt, output: Annotated[Path, typer.Argument()] = Path("coredump.elf.bin")) -> None:
     """Download the core dump of the last crash."""
     with connect(device) as dev:
         data = dev.coredump()
@@ -554,34 +559,34 @@ def coredump(device: DeviceArg, output: Annotated[Path, typer.Argument()] = Path
 
 
 @app.command()
-def reboot(device: DeviceArg) -> None:
+def reboot(device: DeviceOpt) -> None:
     """Restart a device."""
     simple(device, "reboot", "Restarting.")
 
 
 @app.command()
-def rollback(device: DeviceArg, yes: YesOpt = False) -> None:
+def rollback(device: DeviceOpt, yes: YesOpt = False) -> None:
     """Return to the previous firmware."""
     confirm(f"Return {device} to its previous firmware?", yes)
     simple(device, "rollback", "Restarting into the previous firmware.")
 
 
 @app.command("clear-app")
-def clear_app(device: DeviceArg, yes: YesOpt = False) -> None:
+def clear_app(device: DeviceOpt, yes: YesOpt = False) -> None:
     """Erase app settings. Keeps WiFi and MQTT."""
     confirm(f"Erase the app settings of {device}?", yes)
     simple(device, "clear-app", "App settings erased. Restarting.")
 
 
 @app.command("factory-reset")
-def factory_reset(device: DeviceArg, yes: YesOpt = False) -> None:
+def factory_reset(device: DeviceOpt, yes: YesOpt = False) -> None:
     """Erase everything, including WiFi."""
     confirm(f"Erase everything on {device}? It will need to be set up again.", yes)
     simple(device, "factory-reset", "Erased. The device restarts in setup mode.")
 
 
 @wifi_app.command("list")
-def wifi_list(device: DeviceArg) -> None:
+def wifi_list(device: DeviceOpt) -> None:
     """List saved networks."""
     nets = run_command(device, "wifi-list", {})["networks"]
     emit(nets, table([["SSID", "PRIORITY"]] + [[n["ssid"], str(n["priority"])] for n in nets]))
@@ -589,7 +594,7 @@ def wifi_list(device: DeviceArg) -> None:
 
 @wifi_app.command("add")
 def wifi_add(
-    device: DeviceArg,
+    device: DeviceOpt,
     ssid: str,
     password: Annotated[str, typer.Option(prompt=True, hide_input=True, help="Empty for an open network")],
     priority: Annotated[int, typer.Option(min=0, max=255, help="Higher is tried first")] = 10,
@@ -600,7 +605,7 @@ def wifi_add(
 
 @wifi_app.command("forget")
 def wifi_forget(
-    device: DeviceArg, ssid: Annotated[Optional[str], typer.Argument(help="Leave out for all")] = None, yes: YesOpt = False
+    device: DeviceOpt, ssid: Annotated[Optional[str], typer.Argument(help="Leave out for all")] = None, yes: YesOpt = False
 ) -> None:
     """Remove saved networks."""
     if not ssid:

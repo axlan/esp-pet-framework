@@ -95,10 +95,10 @@ def test_no_port(monkeypatch):
 
 
 def test_cli(board, monkeypatch, capsys):
-    assert "p-000001" in run(monkeypatch, capsys, "info", board.url)[1]
-    assert run(monkeypatch, capsys, "config", "set", board.url, "level=5")[0] == 0
-    assert run(monkeypatch, capsys, "config", "get", board.url, "level")[1].strip() == "5"
-    assert run(monkeypatch, capsys, "wifi", "add", board.url, "net", "--password", "pw")[0] == 0
+    assert "p-000001" in run(monkeypatch, capsys, "info", "-d", board.url)[1]
+    assert run(monkeypatch, capsys, "config", "set", "-d", board.url, "level=5")[0] == 0
+    assert run(monkeypatch, capsys, "config", "get", "-d", board.url, "level")[1].strip() == "5"
+    assert run(monkeypatch, capsys, "wifi", "add", "-d", board.url, "net", "--password", "pw")[0] == 0
     assert board.lines[-1] == ("wifi-add", {"ssid": "net", "password": "pw", "priority": "10"})
 
 

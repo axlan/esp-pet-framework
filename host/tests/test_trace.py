@@ -172,15 +172,15 @@ def test_what_was_recorded_before_a_failure_is_saved(monkeypatch, capsys, dev, t
     monkeypatch.setattr(cli, "connect", lambda name: away)
     monkeypatch.setattr(trace, "sleep", lambda s: None)
     file = tmp_path / "t.json"
-    code, out, err = run(monkeypatch, capsys, "trace", "x", "--seconds", "5", "-o", str(file))
+    code, out, err = run(monkeypatch, capsys, "trace", "-d", "x", "--seconds", "5", "-o", str(file))
     assert code == 1 and "another format" in err and "Wrote 1 events" in out and file.exists()
 
 
 def test_trace_points_need_the_elf_file(monkeypatch, capsys, dev):  # noqa: F811
     monkeypatch.setattr(cli, "connect", lambda name: Away(part(0, record(BEGIN, 0, 1, WORK))))
-    code, _, err = run(monkeypatch, capsys, "trace", dev.host)
+    code, _, err = run(monkeypatch, capsys, "trace", "-d", dev.host)
     assert code == 1 and "--elf" in err
-    assert run(monkeypatch, capsys, "trace", dev.host, "--crash", "--seconds", "1")[0] == 1
+    assert run(monkeypatch, capsys, "trace", "-d", dev.host, "--crash", "--seconds", "1")[0] == 1
 
 
 def test_fetches_everything_there_was():

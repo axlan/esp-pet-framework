@@ -136,22 +136,22 @@ def test_missing_log_is_explained(monkeypatch):
 
 def test_log(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
     # Finished text needs no ELF file.
-    assert run(monkeypatch, capsys, "log", dev.host) == (0, "I (1) a: b\n", "")
-    assert run(monkeypatch, capsys, "trace", dev.host)[1].endswith("I (1) a: b\n")
+    assert run(monkeypatch, capsys, "log", "-d", dev.host) == (0, "I (1) a: b\n", "")
+    assert run(monkeypatch, capsys, "trace", "-d", dev.host)[1].endswith("I (1) a: b\n")
     elf = make_elf(address=FLASH, memory=b"I (1) a: %c\n\0")
     dev.lines = [i(FLASH) + i(ord("b"))]
-    code, out, err = run(monkeypatch, capsys, "log", dev.host)
+    code, out, err = run(monkeypatch, capsys, "log", "-d", dev.host)
     assert code == 0 and out == "<0x3f400000> 62 00 00 00\n" and dev.build in err and "--elf" in err
     file = tmp_path / "fw.elf"
     file.write_bytes(elf)
     dev.build = build_id(elf)
-    assert run(monkeypatch, capsys, "log", dev.host, "--elf", str(file))[1] == "I (1) a: b\n"
+    assert run(monkeypatch, capsys, "log", "-d", dev.host, "--elf", str(file))[1] == "I (1) a: b\n"
     builds.keep(file, builds.digest(file), "proj")
     dev.lines.append("I (2) c: d\n")
-    assert run(monkeypatch, capsys, "log", dev.host)[1] == "I (1) a: b\nI (2) c: d\n"
-    out = json.loads(run(monkeypatch, capsys, "--json", "log", dev.host)[1])
+    assert run(monkeypatch, capsys, "log", "-d", dev.host)[1] == "I (1) a: b\nI (2) c: d\n"
+    out = json.loads(run(monkeypatch, capsys, "--json", "log", "-d", dev.host)[1])
     assert out[1] == {"time": 0.002, "task": "app", "text": "I (2) c: d"}
-    assert run(monkeypatch, capsys, "log", dev.host, "--crash", "-f")[0] == 1
+    assert run(monkeypatch, capsys, "log", "-d", dev.host, "--crash", "-f")[0] == 1
 
 
 def test_follow_goes_on_after_a_restart(monkeypatch, capsys, dev, tmp_path):  # noqa: F811
@@ -166,4 +166,4 @@ def test_follow_goes_on_after_a_restart(monkeypatch, capsys, dev, tmp_path):  # 
         steps.pop(0)()
 
     monkeypatch.setattr(cli.time, "sleep", sleep)
-    assert run(monkeypatch, capsys, "log", dev.host, "-f", "--elf", str(file))[1] == "I (1) a: b\nI (2) c: d\nnew\n"
+    assert run(monkeypatch, capsys, "log", "-d", dev.host, "-f", "--elf", str(file))[1] == "I (1) a: b\nI (2) c: d\nnew\n"

@@ -52,7 +52,8 @@ idf.py build                                   # in Docker, for the current fold
 espet find                                     # from this checkout, with tab completion
 ```
 
-`IDF_VERSION` picks the ESP-IDF version, and `PORT` the serial port. If ESP-IDF
+`IDF_VERSION` picks the ESP-IDF version, `PORT` the serial port, and `DEVICE_ID` the
+device that `espet` uses when there is no `-d`. If ESP-IDF
 is installed too, the `export.sh` that was sourced last provides `idf.py`.
 
 Completion also covers the IDs of devices that `espet` has seen in the last 90
@@ -93,7 +94,7 @@ void app_main(void)
 }
 ```
 
-`espet config set my-lamp level=80` now works, and so does the settings page.
+`espet config set -d my-lamp level=80` now works, and so does the settings page.
 [`esp_pet.h`](components/esp_pet/include/esp_pet.h) documents commands, MQTT,
 Home Assistant entities and health checks.
 
@@ -199,7 +200,7 @@ PET_TRACE_EVENT("button");
 PET_TRACE_SCOPE("i2c read");               // until the end of the block
 ```
 
-`espet trace <device>` shows them. With `--seconds 10 -o trace.json` it writes a file
+`espet trace -d <device>` shows them. With `--seconds 10 -o trace.json` it writes a file
 for [ui.perfetto.dev](https://ui.perfetto.dev), which draws them together with the task
 that ran on each core. `--crash` shows what led to the last crash.
 
@@ -227,7 +228,7 @@ For example, to look into a problem in `my_app` without slowing it down with ser
 output, build with `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y`, then:
 
 ```
-espet config set <device> log_tags="my_app=debug" log_console=2
+espet config set -d <device> log_tags="my_app=debug" log_console=2
 ```
 
 | Line | `espet log` | Console |
@@ -242,7 +243,7 @@ espet config set <device> log_tags="my_app=debug" log_console=2
 `log_tags="*=warn,my_app=debug"` also silences everything else but warnings. To go back:
 
 ```
-espet config set <device> log_tags="" log_console=5
+espet config set -d <device> log_tags="" log_console=5
 ```
 
 ## What happens when things go wrong
@@ -294,8 +295,8 @@ this only on a network you trust. From another PC, forwarding the port is safer:
 | `setup [--all]` | Connect new devices, through their setup network, or a cable with `--port` |
 | `info [--tasks]` | Status, or CPU and stack use per task |
 | `config get / set / reset / schema` | Settings |
-| `cmd <device> [name] [key=value]` | Run a command, or list them |
-| `ota fw.bin -d <device>`, or `--all` | Update one device, or all of the project |
+| `cmd [name] [key=value]` | Run a command, or list them |
+| `ota fw.bin`, or with `--all` | Update one device, or all of the project |
 | `release fw.bin --serve` | Offer an update through Home Assistant |
 | `wifi list / add / forget` | Saved networks. Add the new one *before* replacing a router |
 | `log [-f]`, `log --crash` | Last log lines, or those before the last crash |
@@ -303,8 +304,12 @@ this only on a network you trust. From another PC, forwarding the port is safer:
 | `crash [--full]`, `crash --clear` | Where the last crash was, or every task at that moment |
 | `rollback`, `clear-app`, `factory-reset`, `reboot`, `coredump` | Recovery |
 
+- Commands for one device take it from `--device` (`-d`), or else from the environment
+  variable `DEVICE_ID`: `export DEVICE_ID=my-lamp-a1b2c3`, then `espet info`. This also
+  goes for `factory-reset` and the like, which name the device and ask first.
+  `ota --all` ignores the variable.
 - A device can be named by any unique part of its ID, by address, or by serial
-  port, as in `espet info /dev/ttyUSB0`. Everything but `ota`, `coredump`, `log`,
+  port, as in `espet info -d /dev/ttyUSB0`. Everything but `ota`, `coredump`, `log`,
   `trace` and `crash --full` works over a cable.
 - `--json` goes before the command: `espet --json find`.
 - Exit codes: 0 success, 1 error, 2 wrong usage, 3 device not reachable, 4 rolled back.
@@ -318,7 +323,7 @@ this only on a network you trust. From another PC, forwarding the port is safer:
   a network drive. Keep it private: ELF files contain any password compiled in.
   `devices` in there lists what is in use. Delete the file of a device that is gone.
 - `log` reads a buffer of the last 4 KB (`CONFIG_PET_LOG_SIZE`), about 150 lines. To
-  make it reach further back, keep only warnings with `espet config set <device>
+  make it reach further back, keep only warnings with `espet config set
   log_esp=2`. The device keeps numbers and addresses instead of text, so `log` needs
   the ELF file of the firmware, like `crash`. Without that file it shows the raw data.
   With `CONFIG_PET_LOG_DEFERRED=n` the device keeps text.

@@ -20,6 +20,7 @@ from espet.image import Image
 def clean(monkeypatch, tmp_path):
     for v in settings.ENV:
         monkeypatch.delenv(v, raising=False)
+    monkeypatch.delenv(cli.DEVICE_ID, raising=False)
     monkeypatch.setenv("ESPET_CONFIG", str(tmp_path / "c" / "config.toml"))
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -45,30 +46,53 @@ def run(monkeypatch, capsys, *args):
 
 
 def test_info_config_and_cmd(monkeypatch, capsys, dev):
-    code, out, _ = run(monkeypatch, capsys, "--json", "info", dev.host)
+    code, out, _ = run(monkeypatch, capsys, "--json", "info", "-d", dev.host)
     assert code == 0 and json.loads(out)["id"] == dev.id
-    assert "mqtt.connected" in run(monkeypatch, capsys, "info", dev.host)[1]
-    assert run(monkeypatch, capsys, "config", "set", dev.host, "level=5=5")[0] == 0
-    assert run(monkeypatch, capsys, "config", "get", dev.host, "level")[1].strip() == "5=5"
-    assert run(monkeypatch, capsys, "config", "reset", dev.host, "level")[0] == 0
+    assert "mqtt.connected" in run(monkeypatch, capsys, "info", "-d", dev.host)[1]
+    assert run(monkeypatch, capsys, "config", "set", "-d", dev.host, "level=5=5")[0] == 0
+    assert run(monkeypatch, capsys, "config", "get", "-d", dev.host, "level")[1].strip() == "5=5"
+    assert run(monkeypatch, capsys, "config", "reset", "-d", dev.host, "level")[0] == 0
     assert dev.requests[-1] == ("PATCH", "config", {"level": None})
-    assert json.loads(run(monkeypatch, capsys, "--json", "cmd", dev.host, "echo", "value=4")[1]) == {"value": 4}
-    assert "value=int" in run(monkeypatch, capsys, "cmd", dev.host)[1]
+    assert json.loads(run(monkeypatch, capsys, "--json", "cmd", "-d", dev.host, "echo", "value=4")[1]) == {"value": 4}
+    assert "value=int" in run(monkeypatch, capsys, "cmd", "-d", dev.host)[1]
+
+
+def test_the_device_can_come_from_the_environment(monkeypatch, capsys, dev):
+    code, _, err = run(monkeypatch, capsys, "info")
+    assert code == 2 and "--device" in err and "DEVICE_ID" in err
+    monkeypatch.setenv("DEVICE_ID", "")
+    assert run(monkeypatch, capsys, "info")[0] == 2
+    monkeypatch.setenv("DEVICE_ID", dev.host)
+    assert json.loads(run(monkeypatch, capsys, "--json", "info")[1])["id"] == dev.id
+    assert run(monkeypatch, capsys, "config", "set", "level=7")[0] == 0
+    assert run(monkeypatch, capsys, "config", "get", "level")[1].strip() == "7"
+    assert json.loads(run(monkeypatch, capsys, "--json", "cmd", "echo", "value=4")[1]) == {"value": 4}
+    assert run(monkeypatch, capsys, "info", "-d", "127.0.0.1:1")[0] == 3  # the option goes first
+
+
+def test_ota_to_all_ignores_the_device_from_the_environment(monkeypatch, capsys, tmp_path):
+    (tmp_path / "a.bin").touch()
+    monkeypatch.setattr(cli, "load_image", lambda path: None)
+    monkeypatch.setattr(cli, "connect", lambda name: pytest.fail("updated only one"))
+    monkeypatch.setattr(ops, "update_all", lambda *a, **k: [])
+    monkeypatch.setenv("DEVICE_ID", "p-000001")
+    assert run(monkeypatch, capsys, "ota", "a.bin", "--all")[0] == 0
+    assert run(monkeypatch, capsys, "ota", "a.bin", "--all", "-d", "p-000001")[0] == 1
 
 
 def test_failures_have_exit_codes(monkeypatch, capsys, dev):
-    code, _, err = run(monkeypatch, capsys, "config", "set", dev.host, "bad=1")
+    code, _, err = run(monkeypatch, capsys, "config", "set", "-d", dev.host, "bad=1")
     assert code == 1 and "unknown setting" in err
-    code, _, err = run(monkeypatch, capsys, "cmd", dev.host, "echo", "value=x")
+    code, _, err = run(monkeypatch, capsys, "cmd", "-d", dev.host, "echo", "value=x")
     assert code == 1 and "expected int" in err
-    assert run(monkeypatch, capsys, "config", "get", dev.host, "mqtt_pass")[0] == 1
-    code, out, _ = run(monkeypatch, capsys, "--json", "info", "127.0.0.1:1")
+    assert run(monkeypatch, capsys, "config", "get", "-d", dev.host, "mqtt_pass")[0] == 1
+    code, out, _ = run(monkeypatch, capsys, "--json", "info", "-d", "127.0.0.1:1")
     assert code == 3 and json.loads(out)["ok"] is False
 
 
 def test_dangerous_commands_ask_first(monkeypatch, capsys, dev):
     monkeypatch.setattr("sys.stdin", open(os.devnull))
-    assert run(monkeypatch, capsys, "factory-reset", dev.host)[0] != 0
+    assert run(monkeypatch, capsys, "factory-reset", "-d", dev.host)[0] != 0
     assert dev.requests == []
 
 
@@ -78,7 +102,7 @@ def test_a_command_that_may_have_run_is_not_sent_again(monkeypatch, capsys, dev)
     monkeypatch.setattr(ops, "Device", lambda host: device.Device(host, timeout=0.3))
     monkeypatch.setattr(ops, "Broker", lambda cfg: pytest.fail("fell back to MQTT"))
     dev.delay_cmd = 1
-    assert run(monkeypatch, capsys, "cmd", "proj", "echo", "value=4")[0] == 3
+    assert run(monkeypatch, capsys, "cmd", "-d", "proj", "echo", "value=4")[0] == 3
     assert sum(p == "cmd/echo" for _, p, _ in dev.requests) == 1
 
 
@@ -312,7 +336,7 @@ def test_only_safe_and_recent_ids_are_completed(monkeypatch, tmp_path):
     assert known.complete("") == []
 
 
-@pytest.mark.parametrize("line", ["info la", "config get la", "wifi list la", "ota x.bin -d la", "ota x.bin --device la"])
+@pytest.mark.parametrize("line", ["info -d la", "config get -d la", "wifi list --device la", "ota x.bin -d la", "ota x.bin --device la"])
 def test_the_shell_completes_device_ids(monkeypatch, capsys, line):
     known.remember(["lamp-000001", "clock-000002"])
     monkeypatch.setattr(discover, "Zeroconf", lambda: pytest.fail("searched the network"))
@@ -550,28 +574,28 @@ def test_builds_in_use_are_kept(monkeypatch, tmp_path):
 
 
 def test_asking_a_device_notes_its_build(monkeypatch, capsys, dev, tmp_path):
-    assert run(monkeypatch, capsys, "info", dev.host)[0] == 0
+    assert run(monkeypatch, capsys, "info", "-d", dev.host)[0] == 0
     assert builds.in_use() == {"0123456789abcdef"}
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "file" / "x"))
     (tmp_path / "file").write_text("")  # so nothing can be saved there
-    assert run(monkeypatch, capsys, "info", dev.host)[0] == 0
+    assert run(monkeypatch, capsys, "info", "-d", dev.host)[0] == 0
 
 
 def test_crash(monkeypatch, capsys, dev, tmp_path):
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
-    assert "No crash" in run(monkeypatch, capsys, "crash", dev.host)[1]
+    assert "No crash" in run(monkeypatch, capsys, "crash", "-d", dev.host)[1]
     elf = tmp_path / "fw.elf"
     elf.write_bytes(b"elf")
     build = hashlib.sha256(b"elf").hexdigest()[:16]
     dev.crash = {"build_id": build, "task": "app", "pc": "0x400d0000", "cause": 28, "address": "0x00000000", "backtrace": ["0x400d0000"]}
-    code, out, err = run(monkeypatch, capsys, "crash", dev.host)
+    code, out, err = run(monkeypatch, capsys, "crash", "-d", dev.host)
     assert code == 0 and "0x400d0000" in out and "exception 28" in out and "--elf" in err
     monkeypatch.setattr(crash, "locate", lambda elf, addresses: [f"{a}: f at x.c:1" for a in addresses])
-    assert "f at x.c:1" in run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))[1]
+    assert "f at x.c:1" in run(monkeypatch, capsys, "crash", "-d", dev.host, "--elf", str(elf))[1]
     elf.write_bytes(b"another")
-    code, _, err = run(monkeypatch, capsys, "crash", dev.host, "--elf", str(elf))
+    code, _, err = run(monkeypatch, capsys, "crash", "-d", dev.host, "--elf", str(elf))
     assert code == 1 and "not the firmware in question" in err
-    assert run(monkeypatch, capsys, "crash", dev.host, "--clear")[0] == 0 and dev.crash is None
+    assert run(monkeypatch, capsys, "crash", "-d", dev.host, "--clear")[0] == 0 and dev.crash is None
 
 
 def test_crash_tools_from_docker(monkeypatch, tmp_path):
