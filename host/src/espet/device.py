@@ -162,8 +162,11 @@ class Device(BaseDevice):
         progress: Callable[[int, int], None] | None = None,
         status: Callable[[str], None] = lambda _: None,
         timeout: float = 420,
+        confirm: bool = True,
     ) -> dict:
-        """Installs an image and waits for the device to confirm or reject it."""
+        """Installs an image and waits for the device to confirm or reject it.
+
+        Without `confirm`, only until the new firmware runs. The device can still go back after that."""
         before = self.info()
         builds.seen(before)
         # Checked here as well, for a clear message before a long upload. The device
@@ -184,7 +187,7 @@ class Device(BaseDevice):
             if now["ota"]["slot"] == before["ota"]["slot"]:
                 # Power loss during the upload, or new firmware that failed at once. It looks the same from here.
                 raise NoAnswer(f"{self.host} restarted before it answered, and still runs {now['version']}. Try again.") from err
-        status("Uploaded. Waiting for the device to restart and confirm the new firmware.")
+        status(f"Uploaded. Waiting for the device to restart{' and confirm the new firmware' if confirm else ''}.")
         seen_new = False
 
         def settled(info: dict) -> bool:
@@ -196,7 +199,7 @@ class Device(BaseDevice):
             if not seen_new:
                 seen_new = True
                 status(f"Running {info['version']}, not confirmed yet.")
-            return info["ota"]["confirmed"]
+            return info["ota"]["confirmed"] or not confirm
 
         info = self.wait(settled, timeout)
         builds.seen(info)

@@ -67,7 +67,9 @@ espet ota examples/idf_basic/build/pet-basic.bin -d pet-basic
 ```
 
 This waits, and tells you whether the device **confirmed** the firmware or
-**rolled back**.
+**rolled back**. Confirming takes about a minute. To wait only until the new
+firmware runs, add `--no-confirm`. The device still tests it and can roll back,
+and it takes no other update until it has confirmed this one.
 
 **From a phone:** join the WiFi network named after the device, such as
 `pet-basic-a1b2c3`, and use the page that opens. If none opens, go to

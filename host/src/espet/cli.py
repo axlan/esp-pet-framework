@@ -291,8 +291,15 @@ def ota(
     ] = None,
     all_: Annotated[bool, typer.Option("--all", help="Every device of the image's project")] = False,
     force: Annotated[bool, typer.Option("--force", help="Allow an image from another project")] = False,
+    no_confirm: Annotated[
+        bool, typer.Option("--no-confirm", help="Wait only until the new firmware runs. The device can still roll it back")
+    ] = False,
 ) -> None:
     """Install firmware, and wait until the device confirms or rejects it."""
+
+    def outcome(r: dict) -> str:
+        return f"confirmed {r['version']}" if r["confirmed"] else f"runs {r['version']}, not confirmed yet"
+
     if bool(device) == all_:
         raise EspetError("use either --device or --all")
     img = load_image(image)
@@ -308,12 +315,13 @@ def ota(
 
         note(f"Installing {img.project} {img.version} on {device}")
         with connect(device) as dev:
-            i = dev.ota(img, force, progress, note)
-        emit({"ok": True, "id": i["id"], "version": i["version"]}, f"{i['id']} confirmed {i['version']}")
+            i = dev.ota(img, force, progress, note, confirm=not no_confirm)
+        r = {"ok": True, "id": i["id"], "version": i["version"], "confirmed": i["ota"]["confirmed"]}
+        emit(r, f"{r['id']} {outcome(r)}")
         return
 
-    results = ops.update_all(img, force, note)
-    emit(results, "\n".join(f"{r['id']}: " + (f"confirmed {r['version']}" if r["ok"] else f"FAILED: {r['error']}") for r in results))
+    results = ops.update_all(img, force, note, confirm=not no_confirm)
+    emit(results, "\n".join(f"{r['id']}: " + (outcome(r) if r["ok"] else f"FAILED: {r['error']}") for r in results))
     if codes := [r["code"] for r in results if not r["ok"]]:
         raise typer.Exit(max(codes))
 
