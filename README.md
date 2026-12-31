@@ -44,6 +44,17 @@ With pip, the web page is a second package: `pip install ./host ./host/gui`.
 
 `scripts/idf.sh` also takes a project outside this repository, such as `../my-project`.
 
+For work on a project of your own, source `export.sh` from bash or zsh instead:
+
+```sh
+. path/to/esp-pet-framework/export.sh
+idf.py build                                   # in Docker, for the current folder
+espet find                                     # from this checkout, with tab completion
+```
+
+`IDF_VERSION` picks the ESP-IDF version, and `PORT` the serial port. If ESP-IDF
+is installed too, the `export.sh` that was sourced last provides `idf.py`.
+
 After that, no cable:
 
 ```sh

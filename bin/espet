@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Runs espet from this checkout. --frozen leaves uv.lock as it is.
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+exec uv run --frozen --project "$root/host" espet "$@"
