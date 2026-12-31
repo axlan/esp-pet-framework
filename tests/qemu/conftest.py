@@ -41,6 +41,7 @@ def pytest_collection_modifyitems(items):
 def builds_folder(tmp_path, monkeypatch):
     """Not among those of real devices. Empty, so updates are whole images unless a test archives what the device runs."""
     monkeypatch.setenv("ESPET_BUILDS", str(tmp_path / "builds"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
 
 
 def free_port() -> int:

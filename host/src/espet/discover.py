@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass
 
 from zeroconf import ServiceBrowser, Zeroconf
 
-from . import softap
+from . import known, softap
 from .broker import Broker
 from .errors import EspetError, NotFound
 from .settings import Settings
@@ -58,6 +58,7 @@ def mdns(seconds: float = 3, want: str | None = None) -> list[Found]:
             time.sleep(0.05)
     finally:
         zc.close()
+    known.remember(list(found))
     return list(found.values())
 
 
@@ -73,6 +74,8 @@ def over_mqtt(cfg: Settings) -> list[Found]:
 
 
 def on_broker(b: Broker, seconds: float = 1.5) -> list[Found]:
+    devices = b.collect(seconds)
+    known.remember(devices)
     return [
         Found(
             id,
@@ -81,7 +84,7 @@ def on_broker(b: Broker, seconds: float = 1.5) -> list[Found]:
             d["info"].get("state", "") if d["online"] else "offline",
             mqtt=d["online"],
         )
-        for id, d in b.collect(seconds).items()
+        for id, d in devices.items()
     ]
 
 
